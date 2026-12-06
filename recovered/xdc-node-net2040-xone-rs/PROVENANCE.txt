@@ -1,0 +1,4 @@
+source=none
+branch=
+HEAD=
+origin_main=n/a

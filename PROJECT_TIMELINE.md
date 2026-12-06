@@ -14,3 +14,5 @@ Window: last ~3–4 months (2026-08→2026-12). Dates from git. Upstream-by-othe
 - **P2.2.8 final validation** (this session): gofmt/goimports, make all, make quick-test, make test, git diff --check PASS; no commit of source; consolidation first version pushed here.
 
 - **Incremental update (this commit)**: recovered EIP-8037 design/G1 + porting-matrix + transaction-map; XoneGo resource plan (empty deep-dive); Erigon optimizing-storage + disk-sizes + mdbx-compact; multi-client comparison; `REMAINING_WORK.md`. No new benchmarks; no source modifications.
+
+- **Recovery update**: XoneGo private/not-local (not public-pushed); XoneRS + Net2040-xone + Net2040 reproducible configs; Nethermind/Besu scripts; Reth Hegota checklist; EIP-8037 inventory; Erigon runtime results; no numeric storage claim.

@@ -41,3 +41,11 @@ full XoneGo source, Erigon numeric benchmarks + safe logs, Net2040 safe logs, EI
 
 ## Incremental update (this commit)
 Recovered (safe docs): `docs/EIP-8037/*`,`docs/XoneGo/*`,`docs/Erigon/*`,`docs/Multi-Client/*`. `REMAINING_WORK.md`. XoneGo source + Erigon numeric evidence + safe Net2040 logs + full multi-client snapshots still pending (not claimed). Secrets/binary/db scan clean; `git diff --check` run.
+
+## Recovery update (this commit)
+- XoneGo: `XDCIndia/xOneGo` EXISTS but is **PRIVATE** + not local + destination PUBLIC => source NOT included; not claimed. Local actual client = **XoneRS** `XDCIndia/xOneRS`; recovered `xdc-node-net2040-xone-rs` scripts/config/genesis + `xOneRS` provenance; no XoneGo(Go) local source. 
+- EIP-8037: `eip-8037-amsterdam`, HEAD=`2d30685b4`, commits_vs_base=0, **docs-only**; inventory added. Not merged; no P2.3/P2.4. Nethermind `docs/eip-8037-nethermind-validator-compatibility`. 
+- Net2040: reproducible `net2040-genesis.json`,`clients.d`,`xone-rs`; safe logs not copied; no invented numbers. 
+- Nethermind/Besu: no local source repo; recovered integration scripts + genesis (`nethermind.sh`,`besu.sh`,`start-besu.sh`,`genesis-besu.json`); binaries/db not included; not claiming source. 
+- Reth Hegota: `HARDFORK-CHECKLIST`, patch + `network.rs` + provenance + `reth-xdc-bootnode-injection-bug`. 
+- Erigon vs Geth Snap: **no validated XDC numeric measurements found; not fabricated.** `PHASE3-RUNTIME-TEST-RESULTS` (runtime, not storage); Erigon upstream `llms-full` numbers are upstream-mainnet docs, NOT our XDC measurement; `origin/feat/sync-measure-xdc20` not local.
