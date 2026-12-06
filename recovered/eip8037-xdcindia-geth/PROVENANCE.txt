@@ -1,0 +1,4 @@
+source=XDCIndia/go-ethereum (xdcindia remote)
+branch=xdcindia/feat/1536-amsterdam-eips-v2
+HEAD=eb5464a069adcb90d60207f869e793d8b30de9fe
+note=Amsterdam EIP-8037/EIP-8141-era work; NOT XDPoSChain eip-8037-amsterdam; separate XDCIndia Geth; not merged

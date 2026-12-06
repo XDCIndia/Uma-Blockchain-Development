@@ -49,3 +49,6 @@ Recovered (safe docs): `docs/EIP-8037/*`,`docs/XoneGo/*`,`docs/Erigon/*`,`docs/M
 - Nethermind/Besu: no local source repo; recovered integration scripts + genesis (`nethermind.sh`,`besu.sh`,`start-besu.sh`,`genesis-besu.json`); binaries/db not included; not claiming source. 
 - Reth Hegota: `HARDFORK-CHECKLIST`, patch + `network.rs` + provenance + `reth-xdc-bootnode-injection-bug`. 
 - Erigon vs Geth Snap: **no validated XDC numeric measurements found; not fabricated.** `PHASE3-RUNTIME-TEST-RESULTS` (runtime, not storage); Erigon upstream `llms-full` numbers are upstream-mainnet docs, NOT our XDC measurement; `origin/feat/sync-measure-xdc20` not local.
+
+## EIP-8037 correction + recovery
+Also `xdcindia/feat/1536-amsterdam-eips{,-v2}` + `xdcindia/feat/1536-amsterdam-block-gate` on **XDCIndia/go-ethereum** (NOT XDPoSChain `eip-8037-amsterdam`): `core/eip8037_test.go`,`core/vm/eip8037_test.go`,`consensus/XDPoS/amsterdam_xdc_test.go`,`core/types/amsterdam_rlp_compat_test.go`,`params/amsterdam_block_test.go`,`consensus/misc/gaslimit.go`. Recovered `recovered/eip8037-xdcindia-geth/`. Honest: EIP-8037 **tests/config** present; full 2D-gas **implementation not separately extracted**; XDPoSChain `eip-8037-amsterdam` remains **docs-only, no commits**; not merged. (Corrects earlier blanket 'no EIP-8037 implementation'.)

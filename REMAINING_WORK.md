@@ -16,3 +16,6 @@ First version `83853c2` + this incremental update. Pending; not claimed complete
 - **XoneGo (Go): NOT found**; actual client is **XoneRS** (`XDCIndia/xOneRS`, `xone-rs`); not claiming XoneGo source. 
 - **EIP-8037: docs only; NO implementation commits** on `eip-8037-amsterdam` (`HEAD=2d30685b4`); not merged; no P2.3/P2.4. 
 - **Erigon storage: no validated numeric measurements.** Reth/Nethermind/Besu: no local uncommitted source recovered here; see `XDCIndia/ItWorksinMyLocal` refs + `references/Multi-Client.md`.
+
+## Security (Net2040 test validator)
+`password.txt`/`address.txt` (test-Net2040 validator, NOT mainnet) briefly in public `2a88b6e`, removed `5d0fdab`, NOT in current tree. Public history retains it; **no force-push/history rewrite**. Password reuse=0 in working trees (`.git` excluded); active-on-chain not verifiable. **Manual: rotate/invalidate test validator password + re-key keystore offline; never re-add; no production/mainnet creds.**
