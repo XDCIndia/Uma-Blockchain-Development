@@ -1,0 +1,50 @@
+diff --git a/crates/xdc/node/src/network.rs b/crates/xdc/node/src/network.rs
+index 56b460335..122e78374 100644
+--- a/crates/xdc/node/src/network.rs
++++ b/crates/xdc/node/src/network.rs
+@@ -20,7 +20,9 @@ use reth_chainspec::{EthChainSpec, EthereumHardforks};
+ use reth_discv4::Discv4ConfigBuilder;
+ use reth_eth_wire::{protocol::Protocol, HelloMessageWithProtocols};
+ use reth_eth_wire_types::EthVersion;
+-use reth_network::{primitives::BasicNetworkPrimitives, NetworkHandle, NetworkManager};
++use reth_network::{
++    primitives::BasicNetworkPrimitives, NetworkConfigBuilder, NetworkHandle, NetworkManager,
++};
+ use reth_network_peers::NodeRecord;
+ use reth_node_api::{FullNodeTypes, NodePrimitives, NodeTypes, TxTy};
+ use reth_node_builder::{components::NetworkBuilder as RethNetworkBuilder, BuilderContext};
+@@ -263,7 +265,33 @@ where
+         // inject the static enode list both as `boot_nodes` (for the peer manager) and
+         // as `discovery(... .add_boot_nodes(...))` (so discv4's bootstrap loop seeds them).
+         // Keeps chain 50/51 decoupled from `NamedChain`.
+-        let boot_nodes = xdc_boot_node_records(chain_id);
++        // For well-known XDC chains (50, 51, 5050, 5551) use the hardcoded bootnodes.
++        // For custom/devnet chain IDs (e.g. 8669409671), the hardcoded list is empty
++        // so we must preserve any bootnodes the user supplied via --bootnodes CLI.
++        let mut boot_nodes = xdc_boot_node_records(chain_id);
++        if boot_nodes.is_empty() {
++            // Custom chain: preserve CLI-supplied bootnodes from the default builder.
++            // Explicitly annotate the NetworkPrimitives type to avoid E0283.
++            let default_builder: NetworkConfigBuilder<
++                BasicNetworkPrimitives<
++                    reth_node_api::PrimitivesTy<N::Types>,
++                    reth_transaction_pool::PoolPooledTx<Pool>,
++                    XdcNewBlock,
++                >,
++            > = ctx.network_config_builder()?;
++            boot_nodes = default_builder
++                .boot_nodes_iter()
++                .filter_map(|n| n.resolve_blocking().ok())
++                .collect();
++            if !boot_nodes.is_empty() {
++                info!(
++                    target: "xdc::network",
++                    chain_id,
++                    num_bootnodes = boot_nodes.len(),
++                    "Using CLI-supplied bootnodes for custom XDC chain"
++                );
++            }
++        }
+         info!(
+             target: "xdc::network",
+             chain_id,

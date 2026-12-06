@@ -1,0 +1,4 @@
+source=/home/bhatg/XDPoSChain
+branch=eip-8037-amsterdam
+HEAD=2d30685b405b049ad2d3a7d362d4f311f6525554
+origin_main=7c50112cd2f7d0da6772ce4b09ff4b780410c98f

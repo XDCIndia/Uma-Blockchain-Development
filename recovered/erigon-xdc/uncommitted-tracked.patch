@@ -1,0 +1,101 @@
+diff --git a/consensus/xdpos/engines/engine_v2/epoch_switch.go b/consensus/xdpos/engines/engine_v2/epoch_switch.go
+index b307d78642..80a8ae6335 100644
+--- a/consensus/xdpos/engines/engine_v2/epoch_switch.go
++++ b/consensus/xdpos/engines/engine_v2/epoch_switch.go
+@@ -309,6 +309,29 @@ func (x *XDPoS_v2) GetEpochSwitchInfo(chain rules.ChainHeaderReader, header *ety
+ 		// Handle genesis block (block 0) differently
+ 		if h.Number.Uint64() == 0 {
+ 			log.Debug("[getEpochSwitchInfo] block 0, init epoch differently")
++			// Guard: ensure Extra is large enough to contain vanity + seal
++			if len(h.Extra) < utils.ExtraVanity+utils.ExtraSeal {
++				log.Warn("[getEpochSwitchInfo] genesis Extra too small, using empty masternodes",
++					"extraLen", len(h.Extra),
++					"needed", utils.ExtraVanity+utils.ExtraSeal)
++				masternodes := []common.Address{}
++				penalties := []common.Address{}
++				standbynodes := []common.Address{}
++
++				epochSwitchInfo := &types.EpochSwitchInfo{
++					Penalties:      penalties,
++					Standbynodes:   standbynodes,
++					Masternodes:    masternodes,
++					MasternodesLen: len(masternodes),
++					EpochSwitchBlockInfo: &types.BlockInfo{
++						Hash:   hash,
++						Number: h.Number.ToBig(),
++						Round:  0,
++					},
++				}
++				x.epochSwitches.Add(hash, epochSwitchInfo)
++				return epochSwitchInfo, nil
++			}
+ 			masternodes := utils.ExtractAddressFromBytes(h.Extra[utils.ExtraVanity : len(h.Extra)-utils.ExtraSeal])
+ 			penalties := []common.Address{}
+ 			standbynodes := []common.Address{}
+@@ -556,6 +579,18 @@ func (x *XDPoS_v2) IsEpochSwitch(header *etypes.Header) (bool, uint64, error) {
+ 		return true, epochNum, nil
+ 	}
+ 
++	// For V2 blocks, also check block number alignment: blockNumber % Epoch == 0 means epoch switch
++	// This handles the case where round doesn't align with epoch boundary due to timeouts
++	// (mirrors geth consensus/XDPoS/engines/engine_v2/epochSwitch.go:184-189)
++	if switchBlock != nil && number > switchBlock.Uint64() && number%x.config.Epoch == 0 {
++		log.Info("[IsEpochSwitch] true, block number aligned to epoch boundary",
++			"round", round,
++			"number", number,
++			"epochNum", epochNum,
++			"hash", header.Hash().Hex()[:16])
++		return true, epochNum, nil
++	}
++
+ 	isEpochSwitch := parentRound < epochStartRound
+ 
+ 	log.Debug("[IsEpochSwitch]",
+diff --git a/execution/protocol/xdc_forks.go b/execution/protocol/xdc_forks.go
+index b3499eb9b3..38c65399bc 100644
+--- a/execution/protocol/xdc_forks.go
++++ b/execution/protocol/xdc_forks.go
+@@ -122,7 +122,7 @@ func GetTIPXDCXBlock(chainID uint64) *big.Int {
+ 	switch chainID {
+ 	case 5151: // net5151 RESET: tipXDCXBlock=100 (genesis chain config)
+ 		return big.NewInt(100)
+-	case 5050, 5152: // devnets: all TIP forks active from genesis
++	case 5050, 5152, 8669409671, 8669409672: // devnets: all TIP forks active from genesis
+ 		return big.NewInt(0)
+ 	case 50: // XDC mainnet
+ 		return TIPXDCXMainnet
+@@ -140,7 +140,7 @@ func GetTIPXDCXReceiverDisableBlock(chainID uint64) *big.Int {
+ 	switch chainID {
+ 	case 5151: // net5151 RESET: tipXDCXReceiverDisableBlock=450 — XDCx empty-tx window is [100, 450)
+ 		return big.NewInt(450)
+-	case 5050, 5152: // devnets: receiver-disable far in future so the XDCx empty-tx window stays OPEN from genesis
++	case 5050, 5152, 8669409671, 8669409672: // devnets: receiver-disable far in future so the XDCx empty-tx window stays OPEN from genesis
+ 		return big.NewInt(1000000000000000000)
+ 	case 50: // XDC mainnet
+ 		return TIPXDCXReceiverDisableMainnet
+diff --git a/node/eth/backend.go b/node/eth/backend.go
+index 077d369bd9..cacf4c8b6c 100644
+--- a/node/eth/backend.go
++++ b/node/eth/backend.go
+@@ -501,6 +501,21 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
+ 			chainBootnodes = spec.Bootnodes
+ 			chainDNSNetwork = spec.DNSNetwork
+ 		}
++		// FALLBACK for custom XDC chains (e.g. devnet chainId 8669409671):
++		// SpecFromGenesisFile leaves Bootnodes nil, so chainBootnodes is empty.
++		// Fall back to CLI-supplied --bootnodes so the sentry servers can
++		// bootstrap peer discovery on custom networks.  Without this the
++		// index-0 xdpos2/100 server starts with zero bootnodes and never
++		// connects to the XDC mesh (0 peers, "Waiting for headers" forever).
++		if len(chainBootnodes) == 0 && len(p2pConfig.BootstrapNodes) > 0 {
++			cliBootnodes := make([]string, 0, len(p2pConfig.BootstrapNodes))
++			for _, n := range p2pConfig.BootstrapNodes {
++				cliBootnodes = append(cliBootnodes, n.URLv4())
++			}
++			chainBootnodes = cliBootnodes
++			logger.Info("[p2p] chain spec has no bootnodes, using CLI-supplied bootnodes for custom XDC chain",
++				"count", len(chainBootnodes))
++		}
+ 
+ 		listenHost, listenPort, err := splitAddrIntoHostAndPort(p2pConfig.ListenAddr)
+ 		if err != nil {

@@ -10,3 +10,9 @@ First version `83853c2` + this incremental update. Pending; not claimed complete
 - **FOCIL**: complete in first version; no further.
 - **XDPoSChain/EIP-8141/EIP-7951**: complete scoped; no P2.3/P2.4.
 - **Security**: re-scan; exclude secrets/keys/tokens/.env/keystore/jwt/chaindata/backups/db/binaries/junk; no unverified benchmarks.
+
+## Actual recovered source (this push)
+`recovered/<project>/`: PROVENANCE + `uncommitted-tracked.patch`/`staged.patch` + copied modified/untracked non-junk non-secret files for geth-snap-test, xdc-geth-exact, erigon-xdc, erigon-xdc-xdpos3, reth-hegota-study, XDPoSChain-eip8037-dev; `recovered/XoneRS-src` (tracked `xOneRS` source; `conformance/vectors` trimmed); `recovered/XoneRS`. 
+- **XoneGo (Go): NOT found**; actual client is **XoneRS** (`XDCIndia/xOneRS`, `xone-rs`); not claiming XoneGo source. 
+- **EIP-8037: docs only; NO implementation commits** on `eip-8037-amsterdam` (`HEAD=2d30685b4`); not merged; no P2.3/P2.4. 
+- **Erigon storage: no validated numeric measurements.** Reth/Nethermind/Besu: no local uncommitted source recovered here; see `XDCIndia/ItWorksinMyLocal` refs + `references/Multi-Client.md`.

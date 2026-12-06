@@ -1,0 +1,4 @@
+source=git@github.com:XDCIndia/go-ethereum.git
+branch=fix/gap-checkpoint-deterministic-ordering
+HEAD=f2939a4ba65e2d4aa6ada849b19bf14cee861a86
+origin_main=abdaa306426b6c75ba28dcb290dfb58bdcc29a84

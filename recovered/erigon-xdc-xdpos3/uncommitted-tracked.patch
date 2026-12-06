@@ -1,0 +1,1519 @@
+diff --git a/consensus/xdpos/bft_engine.go b/consensus/xdpos/bft_engine.go
+index 4f0cb67576..3698afcd2e 100644
+--- a/consensus/xdpos/bft_engine.go
++++ b/consensus/xdpos/bft_engine.go
+@@ -37,6 +37,13 @@ func getBFTChain() rules.ChainHeaderReader {
+ 	return globalBFTChain
+ }
+ 
++// GetBFTChain exposes the chain reader registered via SetBFTChain, or nil if
++// none has been set yet. Used by the FOCIL capability-negotiation hook in
++// node/eth/backend.go to probe the current head's round.
++func GetBFTChain() rules.ChainHeaderReader {
++	return getBFTChain()
++}
++
+ // HandleVote implements eth.BFTEngine (#153).
+ // Converts from P2P wire format BFTVote to xdpostypes.Vote and dispatches to V2 engine.
+ func (c *XDPoS) HandleVote(vote *ethproto.BFTVote) error {
+@@ -192,6 +199,74 @@ func (c *XDPoS) GetSyncInfoBytes() ([]byte, error) {
+ 	return json.Marshal(wire)
+ }
+ 
++// IsFOCILActive implements eth.BFTEngine.
++// Reports whether FOCIL (EIP-7805) is active for the given round, based on
++// the chain config's FOCILRound. nil FOCILRound or FOCILRound == 0 means
++// FOCIL is disabled.
++//
++// Delegates to the shared chain.Config.IsFOCIL so that the engine, the sentry
++// handshake negotiation and the backend advertisement gate all consult the
++// identical activation logic (fail-closed).
++func (c *XDPoS) IsFOCILActive(round uint64) bool {
++	if c == nil || c.config == nil {
++		return false
++	}
++	return c.config.IsFOCIL(round)
++}
++
++// HandleInclusionList implements eth.BFTEngine.
++// Converts the P2P wire format BFTSignedInclusionList to the consensus type
++// and dispatches to the V2 engine. When FOCIL is not active for the IL's
++// round, returns ErrFOCILNotActive so the P2P layer treats it as a
++// protocol-version gap (quiet drop, no peer ban).
++func (c *XDPoS) HandleInclusionList(il *ethproto.BFTSignedInclusionList) error {
++	if c.v2Engine == nil {
++		return nil
++	}
++	if il == nil {
++		return nil
++	}
++	if !c.IsFOCILActive(il.Message.Round) {
++		return ethproto.ErrFOCILNotActive
++	}
++	// TODO(FOCIL-Phase-3): When the V2 engine gains IL collection and
++	// verification, dispatch here. For now the message is accepted at the
++	// P2P layer but not yet acted on by consensus — this is intentional:
++	// we do NOT silently discard (we return a clear not-active error when
++	// the fork is off), and when the fork is on but the engine lacks IL
++	// support we log loudly so operators know FOCIL messages are arriving
++	// before full consensus integration is wired.
++	log.Warn("[BFT] HandleInclusionList: FOCIL active but V2 engine IL handler not yet implemented",
++		"round", il.Message.Round,
++		"parent", il.Message.ParentHash.Hex()[:16],
++		"txCount", len(il.Message.Transactions))
++	return nil
++}
++
++// HandleVoteWithIL implements eth.BFTEngine.
++// Converts the P2P wire format BFTVoteWithIL to the consensus type and
++// dispatches to the V2 engine. When FOCIL is not active for the vote's
++// round, returns ErrFOCILNotActive (quiet drop).
++func (c *XDPoS) HandleVoteWithIL(vote *ethproto.BFTVoteWithIL) error {
++	if c.v2Engine == nil {
++		return nil
++	}
++	if vote == nil {
++		return nil
++	}
++	if !c.IsFOCILActive(vote.Vote.Round) {
++		return ethproto.ErrFOCILNotActive
++	}
++	// TODO(FOCIL-Phase-3): When the V2 engine gains VoteWithIL support,
++	// dispatch here. For now, same honest-limitation pattern as
++	// HandleInclusionList.
++	log.Warn("[BFT] HandleVoteWithIL: FOCIL active but V2 engine VoteWithIL handler not yet implemented",
++		"round", vote.Vote.Round,
++		"block", vote.Vote.ProposedBlock.Hex()[:16],
++		"ilHash", vote.ILSummaryHash.Hex()[:16])
++	return nil
++}
++
+ // Ensure XDPoS implements eth.BFTEngine at compile time (#153)
+ var _ ethproto.BFTEngine = (*XDPoS)(nil)
+ 
+diff --git a/execution/chain/chain_config.go b/execution/chain/chain_config.go
+index 3b317bd5e7..7e591759b8 100644
+--- a/execution/chain/chain_config.go
++++ b/execution/chain/chain_config.go
+@@ -532,6 +532,36 @@ func (c *Config) IsOsaka(time uint64) bool {
+ 	return isForked(c.OsakaTime, time)
+ }
+ 
++// IsFOCIL reports whether FOCIL (EIP-7805) is active at the given round on an
++// XDPoS chain. It is the single source of truth for fork activation, shared by
++// the consensus engine (consensus/xdpos), the sentry's handshake capability
++// negotiation, and the backend's protocol advertisement gate, so that
++// advertisement and negotiation can never disagree.
++//
++// Fails closed: any missing configuration (nil config, nil V2, nil FOCILRound,
++// or FOCILRound == 0) reports false. Activation requires
++// round >= FOCILRound with FOCILRound > 0.
++func (c *XDPoSConfig) IsFOCIL(round uint64) bool {
++	if c == nil || c.V2 == nil {
++		return false
++	}
++	fr := c.V2.FOCILRound
++	if fr == nil || fr.Sign() == 0 {
++		return false
++	}
++	return new(big.Int).SetUint64(round).Cmp(fr) >= 0
++}
++
++// IsFOCIL reports whether FOCIL (EIP-7805) is active at the given round on an
++// XDPoS chain, delegating to the shared XDPoSConfig.IsFOCIL activation logic
++// (fail-closed). See XDPoSConfig.IsFOCIL.
++func (c *Config) IsFOCIL(round uint64) bool {
++	if c == nil {
++		return false
++	}
++	return c.XDPoS.IsFOCIL(round)
++}
++
+ func (c *Config) GetBurntContract(num uint64) accounts.Address {
+ 	if len(c.BurntContract) == 0 {
+ 		return accounts.NilAddress
+@@ -899,6 +929,11 @@ type XDPoSV2Config struct {
+ 	CertThreshold float64                `json:"certThreshold,omitempty"` // Signature threshold (default: 0.667)
+ 	AllConfigs    map[uint64]*V2PerRound `json:"allConfigs,omitempty"`    // Per-round consensus parameters
+ 
++	// FOCILRound is the round at which FOCIL (EIP-7805) activates.
++	// nil or 0 = FOCIL disabled. When active, validators must submit
++	// inclusion lists and votes carry ILSummaryHash (xdpos3/101 protocol).
++	FOCILRound *big.Int `json:"focilRound,omitempty"`
++
+ 	// SwitchEpoch is computed from SwitchBlock (not JSON)
+ 	SwitchEpoch uint64 `json:"-"`
+ }
+diff --git a/node/direct/sentry_client.go b/node/direct/sentry_client.go
+index be3db2e41d..2ce3e3c40e 100644
+--- a/node/direct/sentry_client.go
++++ b/node/direct/sentry_client.go
+@@ -44,6 +44,7 @@ const (
+ 	ETH62  = 62  // XDC legacy - basic block/tx sync
+ 	ETH63  = 63  // XDC legacy - adds GetNodeData
+ 	XDPOS2 = 100 // XDPoS 2.0 consensus protocol
++	XDPOS3 = 101 // XDPoS 3.0 FOCIL-enabled consensus protocol
+ )
+ 
+ var (
+@@ -62,6 +63,8 @@ var (
+ 		ETH63: sentryproto.Protocol_ETH65,
+ 		// XDPOS2 is consensus-capability, but the transport still carries legacy eth messages.
+ 		XDPOS2: sentryproto.Protocol_ETH65,
++		// XDPOS3 is FOCIL-enabled consensus, same legacy transport.
++		XDPOS3: sentryproto.Protocol_ETH65,
+ 		ETH66:  sentryproto.Protocol_ETH66, // eth/66 with request-id
+ 		ETH68:  sentryproto.Protocol_ETH68,
+ 		ETH69:  sentryproto.Protocol_ETH69,
+@@ -76,9 +79,9 @@ var (
+ 	}
+ 
+ 	// XDCProtocolVersions lists supported XDC protocol versions for block sync.
+-	// CRITICAL: Must be [eth/63, eth/62] ONLY - xdpos2/100 is NOT used for block sync.
++	// CRITICAL: Must be [eth/63, eth/62] ONLY - xdpos2/100 and xdpos3/101 are NOT used for block sync.
+ 	// See detailed explanation in p2p/protocols/eth/xdc_protocol.go.
+-	// XDC nodes advertise xdpos2/100 but only respond to GetBlockHeaders on eth/63-62.
++	// XDC nodes advertise xdpos2/100 and xdpos3/101 but only respond to GetBlockHeaders on eth/63-62.
+ 	XDCProtocolVersions = []uint{ETH63, ETH62}
+ 
+ 	// XDCProtocolToString maps XDC protocol versions to human-readable names
+@@ -87,13 +90,14 @@ var (
+ 		ETH63:  "eth63",
+ 		ETH66:  "eth66",
+ 		XDPOS2: "xdpos2",
++		XDPOS3: "xdpos3",
+ 	}
+ )
+ 
+ // IsXDCProtocol checks if a protocol version is XDC-compatible
+ func IsXDCProtocol(version uint) bool {
+ 	switch version {
+-	case ETH62, ETH63, ETH66, ETH68, XDPOS2:
++	case ETH62, ETH63, ETH66, ETH68, XDPOS2, XDPOS3:
+ 		return true
+ 	default:
+ 		return false
+diff --git a/node/eth/backend.go b/node/eth/backend.go
+index 077d369bd9..f9a9ae494b 100644
+--- a/node/eth/backend.go
++++ b/node/eth/backend.go
+@@ -440,6 +440,29 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
+ 
+ 	p2pConfig := stack.Config().P2P
+ 
++	// FOCIL (EIP-7805) activation probe (Phase 3, Stage 6). Installed BEFORE
++	// the protocol advertisement gate below so both advertisement and the
++	// sentry's per-handshake capability negotiation consult the identical,
++	// fail-closed activation logic (chain.Config.IsFOCIL at the current head).
++	// Reading the head at probe time means a chain that activates FOCIL at a
++	// later round advertises xdpos3/101 only once the head reaches the fork.
++	// Fail-closed: any read error / missing head yields false → no xdpos3/101.
++	sentry.SetFOCILActiveFunc(func() bool {
++		if chainConfig == nil {
++			return false
++		}
++		var active bool
++		if err := backend.chainDB.View(ctx, func(tx kv.Tx) error {
++			if head, err := blockReader.CurrentBlock(tx); err == nil && head != nil {
++				active = chainConfig.IsFOCIL(head.NumberU64())
++			}
++			return nil
++		}); err != nil {
++			return false
++		}
++		return active
++	})
++
+ 	// #260: XDC public-network peering. Public Apothem/XDC nodes (XDPoSChain
+ 	// v1.17.3 / v2.6.x) advertise the legacy eth/63 capability (and below).
+ 	// Erigon's default capability set is [eth/69, eth/68], which has no overlap
+@@ -464,12 +487,26 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
+ 			// (InitXDCBFTBroadcast only sends to protocol==XDPOS2), so no QC ever
+ 			// forms and currentRound cannot advance — the V2 mint stalls. Mirrors
+ 			// geth-XDC's dedicated eth/bft consensus protocol.
+-			p2pConfig.ProtocolVersion = []uint{direct.XDPOS2, direct.ETH69, direct.ETH68, direct.ETH63}
++			//
++			// FOCIL (EIP-7805, Stage 6): xdpos3/101 is advertised ONLY when the
++			// FOCIL fork is active at the current head (fail-closed probe
++			// installed above). The mere presence of a V2 config or a
++			// FOCILRound field is NOT proof of activation. This keeps
++			// advertisement consistent with the sentry handshake negotiation,
++			// which grants CapabilityFOCIL only when the same probe is true.
++			// Pre-fork and non-FOCIL peers are unaffected: they negotiate
++			// xdpos2/100 or the legacy eth versions as before.
++			focilActive := sentry.LocalFOCILActive()
++			p2pConfig.ProtocolVersion = []uint{direct.XDPOS3, direct.XDPOS2, direct.ETH69, direct.ETH68, direct.ETH63}
++			if !focilActive {
++				// Fail closed / pre-fork: drop xdpos3/101 from the advertised set.
++				p2pConfig.ProtocolVersion = []uint{direct.XDPOS2, direct.ETH69, direct.ETH68, direct.ETH63}
++			}
++			logger.Info("[p2p] XDC chain detected: advertising capabilities (#260/#300)",
++				"protocols", p2pConfig.ProtocolVersion, "focilActive", focilActive)
+ 		} else {
+ 			p2pConfig.ProtocolVersion = []uint{direct.ETH69, direct.ETH68, direct.ETH63}
+ 		}
+-		logger.Info("[p2p] XDC chain detected: advertising capabilities (#260/#300)",
+-			"protocols", p2pConfig.ProtocolVersion)
+ 	}
+ 
+ 	var sentries []sentryproto.SentryClient
+@@ -678,7 +715,7 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
+ 			// form. Binding it to the xdpos2 server guarantees BroadcastVote iterates
+ 			// the server that actually holds the xdpos2/100 BFT peers. Inbound routing
+ 			// to GlobalBFTHandler happens in every server's message loop regardless.
+-			if chainConfig.XDPoS != nil && protocol == direct.XDPOS2 {
++			if chainConfig.XDPoS != nil && (protocol == direct.XDPOS2 || protocol == direct.XDPOS3) {
+ 				server.InitXDCBFTBroadcast()
+ 			}
+ 			var sideProtocols []sentryproto.Protocol
+@@ -837,6 +874,11 @@ func New(ctx context.Context, stack *node.Node, config *ethconfig.Config, logger
+ 			}
+ 			xdpos.SetBFTChain(xdpos.NewBFTChainReader(chainConfig, backend.chainDB, blockReader))
+ 			logger.Info("xdpos: V2 BFT handler wired to engine — inbound+outbound (#300/#153)")
++			// NOTE: the FOCIL activation probe (sentry.SetFOCILActiveFunc) is
++			// installed earlier in New — before the protocol advertisement gate —
++			// so the head-reading probe must NOT be overwritten here. The engine's
++			// IsFOCILActive delegates to the same chain.Config.IsFOCIL, so
++			// advertisement and handshake negotiation stay consistent.
+ 			// The post-canonization self-vote hook is wired below, after
+ 			// backend.execModule is constructed.
+ 		}
+diff --git a/p2p/protocols/eth/bft_handler.go b/p2p/protocols/eth/bft_handler.go
+index 419c32d68b..a1dbebc96c 100644
+--- a/p2p/protocols/eth/bft_handler.go
++++ b/p2p/protocols/eth/bft_handler.go
+@@ -7,6 +7,7 @@ package eth
+ 
+ import (
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"math/big"
+@@ -90,6 +91,11 @@ func (t *PeerRateTracker) MarkInvalid(peerID string) {
+ 
+ // BFTEngine is the interface XDPoS_v2 must implement for BFT message handling.
+ // This decouples the P2P layer from the consensus package.
++//
++// FOCIL (EIP-7805) methods return ErrFOCILNotActive when the local chain has
++// not activated FOCIL for the current round. The P2P layer treats this as a
++// protocol-version gap (quiet drop, no peer ban), matching the behavior for
++// undecodable legacy messages.
+ type BFTEngine interface {
+ 	// HandleVote processes an incoming vote message from a peer
+ 	HandleVote(vote *BFTVote) error
+@@ -99,8 +105,27 @@ type BFTEngine interface {
+ 	HandleSyncInfo(syncInfo *BFTSyncInfo) error
+ 	// GetSyncInfoBytes returns the current SyncInfo serialized for broadcast
+ 	GetSyncInfoBytes() ([]byte, error)
++
++	// FOCIL (EIP-7805) — XDPoS 3.0 / xdpos3 protocol (version 101).
++	//
++	// HandleInclusionList processes an incoming SignedInclusionList from a
++	// committee member for the current round.
++	HandleInclusionList(il *BFTSignedInclusionList) error
++	// HandleVoteWithIL processes an incoming VoteWithIL — a Vote bundled
++	// with the canonical ILSummaryHash for the round.
++	HandleVoteWithIL(vote *BFTVoteWithIL) error
++	// IsFOCILActive reports whether FOCIL is active for the given round.
++	// The P2P layer uses this to gate FOCIL message acceptance and to
++	// decide whether to advertise xdpos3/101 capability.
++	IsFOCILActive(round uint64) bool
+ }
+ 
++// ErrFOCILNotActive is returned by BFTEngine.FOCIL handlers when the local
++// chain has not activated FOCIL for the relevant round. Callers must treat
++// this as a protocol-version gap (quiet drop), NOT as an invalid message,
++// to avoid banning peers on chains where FOCIL is not yet live.
++var ErrFOCILNotActive = fmt.Errorf("FOCIL not active for current round")
++
+ // BFTVote is the wire format for XDPoS2 vote messages.
+ //
+ // WIRE-PARITY (#300/#301): the RLP encoding MUST match legacy XDPoSChain's
+@@ -346,6 +371,88 @@ func (h *BFTHandler) HandleSyncInfo(data []byte, peerID string) error {
+ 	return nil
+ }
+ 
++// HandleInclusionList handles an incoming FOCIL SignedInclusionList message.
++// peerID is used for DoS rate limiting (#144); use "" to skip rate limiting.
++func (h *BFTHandler) HandleInclusionList(data []byte, peerID string) error {
++	if h.engine == nil {
++		return nil
++	}
++
++	// (#144) Rate limit per peer
++	if peerID != "" && !h.rateTracker.Allow(peerID) {
++		log.Debug("[BFTHandler] InclusionList rate limit exceeded", "peer", peerID)
++		return fmt.Errorf("rate limit: too many BFT messages from peer %s", peerID)
++	}
++
++	il := new(BFTSignedInclusionList)
++	if err := decodeRLPOrJSON(data, il); err != nil {
++		// Undecodable IL = protocol-version gap (legacy peers don't know FOCIL),
++		// not malice. Drop quietly; do NOT MarkInvalid.
++		log.Debug("[BFTHandler] Dropping undecodable InclusionList message", "err", err, "peer", peerID)
++		return nil
++	}
++
++	log.Debug("[BFTHandler] Received InclusionList",
++		"round", il.Message.Round,
++		"parent", il.Message.ParentHash.Hex()[:16],
++		"txCount", len(il.Message.Transactions),
++		"peer", peerID)
++
++	if err := h.engine.HandleInclusionList(il); err != nil {
++		// FOCIL-not-active is a protocol-version gap, not malice — quiet drop.
++		if errors.Is(err, ErrFOCILNotActive) {
++			log.Debug("[BFTHandler] Dropping InclusionList: FOCIL not active", "peer", peerID)
++			return nil
++		}
++		if peerID != "" {
++			h.rateTracker.MarkInvalid(peerID)
++		}
++		return err
++	}
++	return nil
++}
++
++// HandleVoteWithIL handles an incoming FOCIL VoteWithIL message.
++// peerID is used for DoS rate limiting (#144); use "" to skip rate limiting.
++func (h *BFTHandler) HandleVoteWithIL(data []byte, peerID string) error {
++	if h.engine == nil {
++		return nil
++	}
++
++	// (#144) Rate limit per peer
++	if peerID != "" && !h.rateTracker.Allow(peerID) {
++		log.Debug("[BFTHandler] VoteWithIL rate limit exceeded", "peer", peerID)
++		return fmt.Errorf("rate limit: too many BFT messages from peer %s", peerID)
++	}
++
++	vote := new(BFTVoteWithIL)
++	if err := decodeRLPOrJSON(data, vote); err != nil {
++		// Undecodable VoteWithIL = protocol-version gap, not malice.
++		// Drop quietly; do NOT MarkInvalid.
++		log.Debug("[BFTHandler] Dropping undecodable VoteWithIL message", "err", err, "peer", peerID)
++		return nil
++	}
++
++	log.Debug("[BFTHandler] Received VoteWithIL",
++		"round", vote.Vote.Round,
++		"block", vote.Vote.ProposedBlock.Hex()[:16],
++		"ilHash", vote.ILSummaryHash.Hex()[:16],
++		"peer", peerID)
++
++	if err := h.engine.HandleVoteWithIL(vote); err != nil {
++		// FOCIL-not-active is a protocol-version gap, not malice — quiet drop.
++		if errors.Is(err, ErrFOCILNotActive) {
++			log.Debug("[BFTHandler] Dropping VoteWithIL: FOCIL not active", "peer", peerID)
++			return nil
++		}
++		if peerID != "" {
++			h.rateTracker.MarkInvalid(peerID)
++		}
++		return err
++	}
++	return nil
++}
++
+ // BroadcastVote broadcasts a vote to all XDC peers.
+ func (h *BFTHandler) BroadcastVote(vote *BFTVote) error {
+ 	if h.broadcastFn == nil {
+diff --git a/p2p/protocols/eth/protocol.go b/p2p/protocols/eth/protocol.go
+index 05b4ce31f1..2faa1dfc0b 100644
+--- a/p2p/protocols/eth/protocol.go
++++ b/p2p/protocols/eth/protocol.go
+@@ -47,6 +47,7 @@ var ProtocolToString = map[uint]string{
+ 	// (the V2 BFT transport) never started.
+ 	direct.ETH63:  "eth63",
+ 	direct.XDPOS2: "xdpos2",
++	direct.XDPOS3: "xdpos3",
+ }
+ 
+ // ProtocolName is the official short name of the `eth` protocol used during
+diff --git a/p2p/protocols/eth/xdc_protocol.go b/p2p/protocols/eth/xdc_protocol.go
+index 24d927b67b..3462eb1011 100644
+--- a/p2p/protocols/eth/xdc_protocol.go
++++ b/p2p/protocols/eth/xdc_protocol.go
+@@ -7,6 +7,7 @@
+ package eth
+ 
+ import (
++	"fmt"
+ 	"io"
+ 	"math/big"
+ 
+@@ -22,6 +23,7 @@ const (
+ 	ETH66  = 66  // eth/66 - adds request-id to messages (NOT used for XDC mainnet)
+ 	ETH68  = 68  // eth/68 - modern Ethereum protocol
+ 	XDPOS2 = 100 // XDPoS 2.0 consensus protocol
++	XDPOS3 = 101 // XDPoS 3.0 FOCIL-enabled consensus protocol
+ )
+ 
+ // XDC Protocol name for capability negotiation
+@@ -53,6 +55,7 @@ var XDCProtocolLengths = map[uint]uint64{
+ 	ETH63:  17,  // + state sync messages
+ 	ETH66:  17,  // eth/66 with request-id
+ 	XDPOS2: 227, // + XDPoS consensus messages
++	XDPOS3: 229, // + FOCIL messages (InclusionList, VoteWithIL)
+ }
+ 
+ // XDCProtocolToString maps XDC protocol versions to names
+@@ -60,6 +63,7 @@ var XDCProtocolToString = map[uint]string{
+ 	ETH62:  "eth62",
+ 	ETH63:  "eth63",
+ 	XDPOS2: "xdpos2",
++	XDPOS3: "xdpos3",
+ }
+ 
+ // XDC-specific message types
+@@ -72,8 +76,68 @@ const (
+ 	XDPoS2VoteMsg     = 0xe0 // XDPoS2 vote message (224)
+ 	XDPoS2TimeoutMsg  = 0xe1 // XDPoS2 timeout message (225)
+ 	XDPoS2SyncInfoMsg = 0xe2 // XDPoS2 sync info message (226)
++
++	// FOCIL (EIP-7805) messages - xdpos3 only
++	XDPoS3InclusionListMsg = 0xe3 // FOCIL inclusion list
++	XDPoS3VoteWithILMsg    = 0xe4 // FOCIL vote with IL summary
++)
++
++// FOCIL (EIP-7805) peer capability bit.
++//
++// Mirrors Geth XDPoSChain eth/protocol.go:CapabilityFOCIL. Negotiated per-peer
++// during the DevP2P handshake: a peer is FOCIL-capable iff the negotiated
++// protocol version is xdpos3/101 (FOCIL is implicit in the version; there is
++// no extra status field — see XDPoSChain eth/peer.go Handshake).
++const (
++	// CapabilityFOCIL is bit 0 of the per-peer capability bitmask. A peer
++	// with this bit set understands InclusionListMsg (0xe3) and
++	// VoteWithILMsg (0xe4).
++	CapabilityFOCIL uint32 = 1 << 0
+ )
+ 
++// CapabilityString renders a capability bitmask for logging/debugging.
++// Only bits defined in this package are named; unknown bits render as
++// "0x<hex>" so future capability additions do not silently disappear.
++func CapabilityString(caps uint32) string {
++	if caps == 0 {
++		return "none"
++	}
++	s := ""
++	if caps&CapabilityFOCIL != 0 {
++		s += "focil"
++	}
++	unknown := caps &^ CapabilityFOCIL
++	if unknown != 0 {
++		if s != "" {
++			s += "|"
++		}
++		s += fmt.Sprintf("0x%x", unknown)
++	}
++	return s
++}
++
++// SupportsFOCIL reports whether a capability bitmask includes the FOCIL bit.
++// Pure helper — does not consult chain config or fork state. Callers that
++// need "is FOCIL active on this chain" must check the fork gate separately.
++func SupportsFOCIL(caps uint32) bool {
++	return caps&CapabilityFOCIL != 0
++}
++
++// PeerCapabilitiesForVersion returns the FOCIL capability bitmask implied by
++// a negotiated protocol version. Mirrors Geth XDPoSChain eth/peer.go
++// Handshake(): FOCIL is implicit in version == xdpos3/101.
++//
++// This is the canonical "what capabilities does this peer have?" helper —
++// it does NOT consult chain config; the caller decides whether to act on
++// the capability (e.g., only forward InclusionList if the local FOCIL fork
++// is active).
++func PeerCapabilitiesForVersion(version uint) uint32 {
++	if version == XDPOS3 {
++		return CapabilityFOCIL
++	}
++	return 0
++}
++
+ // XDCToProto maps XDC protocol versions and message types to sentry MessageIds
+ // Uses legacy (eth/65) message IDs since XDC doesn't use request-id format
+ var XDCToProto = map[uint]map[uint64]sentryproto.MessageId{
+@@ -111,6 +175,18 @@ var XDCToProto = map[uint]map[uint64]sentryproto.MessageId{
+ 		GetReceiptsMsg:     sentryproto.MessageId_GET_RECEIPTS_65,
+ 		ReceiptsMsg:        sentryproto.MessageId_RECEIPTS_65,
+ 	},
++	XDPOS3: {
++		StatusMsg:          sentryproto.MessageId_STATUS_65,
++		NewBlockHashesMsg:  sentryproto.MessageId_NEW_BLOCK_HASHES_65,
++		TransactionsMsg:    sentryproto.MessageId_TRANSACTIONS_65,
++		GetBlockHeadersMsg: sentryproto.MessageId_GET_BLOCK_HEADERS_65,
++		BlockHeadersMsg:    sentryproto.MessageId_BLOCK_HEADERS_65,
++		GetBlockBodiesMsg:  sentryproto.MessageId_GET_BLOCK_BODIES_65,
++		BlockBodiesMsg:     sentryproto.MessageId_BLOCK_BODIES_65,
++		NewBlockMsg:        sentryproto.MessageId_NEW_BLOCK_65,
++		GetReceiptsMsg:     sentryproto.MessageId_GET_RECEIPTS_65,
++		ReceiptsMsg:        sentryproto.MessageId_RECEIPTS_65,
++	},
+ }
+ 
+ // XDCFromProto maps sentry MessageIds back to XDC protocol message types
+@@ -150,6 +226,18 @@ var XDCFromProto = map[uint]map[sentryproto.MessageId]uint64{
+ 		sentryproto.MessageId_GET_RECEIPTS_65:      GetReceiptsMsg,
+ 		sentryproto.MessageId_RECEIPTS_65:          ReceiptsMsg,
+ 	},
++	XDPOS3: {
++		sentryproto.MessageId_STATUS_65:            StatusMsg,
++		sentryproto.MessageId_NEW_BLOCK_HASHES_65:  NewBlockHashesMsg,
++		sentryproto.MessageId_TRANSACTIONS_65:      TransactionsMsg,
++		sentryproto.MessageId_GET_BLOCK_HEADERS_65: GetBlockHeadersMsg,
++		sentryproto.MessageId_BLOCK_HEADERS_65:     BlockHeadersMsg,
++		sentryproto.MessageId_GET_BLOCK_BODIES_65:  GetBlockBodiesMsg,
++		sentryproto.MessageId_BLOCK_BODIES_65:      BlockBodiesMsg,
++		sentryproto.MessageId_NEW_BLOCK_65:         NewBlockMsg,
++		sentryproto.MessageId_GET_RECEIPTS_65:      GetReceiptsMsg,
++		sentryproto.MessageId_RECEIPTS_65:          ReceiptsMsg,
++	},
+ }
+ 
+ // StatusPacket62 is the eth/62 status message without ForkID (XDC compatible)
+@@ -207,7 +295,7 @@ func (*StatusPacket62) Kind() byte   { return StatusMsg }
+ // IsXDCProtocol checks if a protocol version is XDC-compatible
+ func IsXDCProtocol(version uint) bool {
+ 	switch version {
+-	case ETH62, ETH63, ETH66, ETH68, XDPOS2:
++	case ETH62, ETH63, ETH66, ETH68, XDPOS2, XDPOS3:
+ 		return true
+ 	default:
+ 		return false
+diff --git a/p2p/sentry/sentry_grpc_server.go b/p2p/sentry/sentry_grpc_server.go
+index 99baab831a..3fb55de89f 100644
+--- a/p2p/sentry/sentry_grpc_server.go
++++ b/p2p/sentry/sentry_grpc_server.go
+@@ -107,6 +107,11 @@ type PeerInfo struct {
+ 
+ 	// XDC keepalive: track last activity to prevent 30s frameReadTimeout disconnects
+ 	lastActivity time.Time
++
++	// capabilities is the bitmap of peer capability bits negotiated during the
++	// eth handshake (see eth.CapabilityFOCIL). Currently FOCIL (EIP-7805) is
++	// the only negotiated bit. Guarded by lock.
++	capabilities uint32
+ }
+ 
+ type PeerRef struct {
+@@ -225,6 +230,27 @@ func (pi *PeerInfo) SetEthProtocol(version uint) {
+ 	pi.ethReadyOnce.Do(func() { close(pi.ethReady) })
+ }
+ 
++// SetCapabilities stores the capability bitmap negotiated with the peer
++// during the eth handshake. See eth.CapabilityFOCIL.
++func (pi *PeerInfo) SetCapabilities(caps uint32) {
++	pi.lock.Lock()
++	pi.capabilities = caps
++	pi.lock.Unlock()
++}
++
++// Capabilities returns the capability bitmap negotiated with the peer.
++func (pi *PeerInfo) Capabilities() uint32 {
++	pi.lock.RLock()
++	defer pi.lock.RUnlock()
++	return pi.capabilities
++}
++
++// SupportsFOCIL reports whether FOCIL (EIP-7805) was negotiated with this
++// peer. Mirrors geth eth/peer.go SupportsFOCIL.
++func (pi *PeerInfo) SupportsFOCIL() bool {
++	return eth.SupportsFOCIL(pi.Capabilities())
++}
++
+ // WaitForEth blocks until the ETH handshake completes or returns a disconnect reason
+ func (pi *PeerInfo) WaitForEth(ctx context.Context) *p2p.PeerError {
+ 	if !pi.peer.RunningProtocol(eth.ProtocolName) {
+@@ -715,8 +741,12 @@ func runPeer(
+ 				logger.Error("reading msg into bytes", "peerId", hex.EncodeToString(peerID[:]), "err", err)
+ 			}
+ 			send(toProto[msg.Code], peerID, b)
+-		case eth.XDPoS2VoteMsg, eth.XDPoS2TimeoutMsg, eth.XDPoS2SyncInfoMsg:
++		case eth.XDPoS2VoteMsg, eth.XDPoS2TimeoutMsg, eth.XDPoS2SyncInfoMsg,
++			eth.XDPoS3InclusionListMsg, eth.XDPoS3VoteWithILMsg:
+ 			// XDPoS V2 BFT messages — route to GlobalBFTHandler (#153)
++			// XDPoS3 FOCIL messages (0xe3/0xe4) are routed the same way; the
++			// BFTHandler quietly drops them when FOCIL is not active on the
++			// local chain (ErrFOCILNotActive → no MarkInvalid, no ban).
+ 			b := make([]byte, msg.Size)
+ 			if _, err := io.ReadFull(msg.Payload, b); err != nil {
+ 				logger.Error("[p2p] XDPoS BFT read error", "peerId", hex.EncodeToString(peerID[:]), "err", err)
+@@ -738,6 +768,14 @@ func runPeer(
+ 					if err := h.HandleSyncInfo(b, peerStr); err != nil {
+ 						logger.Debug("[p2p] XDPoS BFT syncinfo error", "peer", peerStr, "err", err)
+ 					}
++				case eth.XDPoS3InclusionListMsg:
++					if err := h.HandleInclusionList(b, peerStr); err != nil {
++						logger.Debug("[p2p] XDPoS3 FOCIL inclusion-list error", "peer", peerStr, "err", err)
++					}
++				case eth.XDPoS3VoteWithILMsg:
++					if err := h.HandleVoteWithIL(b, peerStr); err != nil {
++						logger.Debug("[p2p] XDPoS3 FOCIL vote-with-IL error", "peer", peerStr, "err", err)
++					}
+ 				}
+ 			}
+ 		default:
+@@ -996,9 +1034,9 @@ func NewGrpcServer(ctx context.Context, dialCandidates func() enode.Iterator, re
+ 
+ 				var minBlock, latestBlock uint64
+ 				var xdcHeadHash common.Hash // Store XDC head hash for keepalive
+-				if IsXDCProtocol(protocol) {
+-					// XDC handshake (eth/62, eth/63, XDPOS2/100 without ForkID).
+-					// MUST check before ETH69 because XDPOS2 (100) >= ETH69 (69).
++			if IsXDCProtocol(protocol) {
++				// XDC handshake (eth/62, eth/63, XDPOS2/100, XDPOS3/101 without ForkID).
++				// MUST check before ETH69 because XDPOS2 (100) >= ETH69 (69).
+ 					statusPacket62, err := handShakeXDC(ctx, status, rw, protocol, protocol, handshakeTimeout)
+ 					if err != nil {
+ 						return err
+@@ -1053,6 +1091,11 @@ func NewGrpcServer(ctx context.Context, dialCandidates func() enode.Iterator, re
+ 					return err
+ 				}
+ 				peerInfo.SetEthProtocol(protocol)
++				// Negotiate FOCIL capability (EIP-7805), mirroring geth
++				// eth/peer.go: effective capability = local fork activation AND
++				// xdpos3/101 negotiated version. No-op (capabilities=0) on
++				// pre-FOCIL chains — backward compatible with legacy peers.
++				peerInfo.SetCapabilities(NegotiateCapabilities(protocol))
+ 
+ 				if protocol >= direct.ETH69 || IsXDCProtocol(protocol) {
+ 					// ETH69+ handshake or XDC handshake: set peer's block range for SendMessageByMinBlock routing
+@@ -1203,8 +1246,8 @@ func NewGrpcServer(ctx context.Context, dialCandidates func() enode.Iterator, re
+ func (ss *GrpcServer) InitXDCBFTBroadcast() {
+ 	broadcastFn := func(msgCode uint64, data []byte) error {
+ 		ss.rangePeers(func(peerInfo *PeerInfo) bool {
+-			// Only send to peers that support xdpos2/100
+-			if peerInfo.protocol == eth.XDPOS2 {
++			// Only send to peers that support xdpos2/100 or xdpos3/101
++			if peerInfo.protocol == eth.XDPOS2 || peerInfo.protocol == eth.XDPOS3 {
+ 				ss.writePeer("[bft] broadcast", peerInfo, msgCode, data, 0)
+ 			}
+ 			return true
+@@ -1232,7 +1275,12 @@ func Sentry(ctx context.Context, dirs datadir.Dirs, sentryAddr string, discovery
+ 	// Otherwise, use only the specified protocol for backward compatibility
+ 	var protocols []uint
+ 	if IsXDCProtocol(protocolVersion) {
+-		protocols = direct.XDCProtocolVersions // Use all XDC protocols
++		// Use all XDC protocols including xdpos3/101 if it's the requested version
++		if protocolVersion == 101 {
++			protocols = []uint{101, 100, 63, 62}
++		} else {
++			protocols = direct.XDCProtocolVersions // Use all XDC protocols
++		}
+ 		logger.Info("Standalone sentry using XDC protocol suite", "protocols", protocols)
+ 	} else {
+ 		protocols = []uint{protocolVersion} // Single protocol for non-XDC chains
+diff --git a/p2p/sentry/sentry_grpc_server_test.go b/p2p/sentry/sentry_grpc_server_test.go
+index 961cb977de..fc8ff82681 100644
+--- a/p2p/sentry/sentry_grpc_server_test.go
++++ b/p2p/sentry/sentry_grpc_server_test.go
+@@ -14,7 +14,6 @@ import (
+ 	"github.com/holiman/uint256"
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+-	grpcmetadata "google.golang.org/grpc/metadata"
+ 
+ 	"github.com/erigontech/erigon/common"
+ 	"github.com/erigontech/erigon/common/crypto"
+@@ -732,10 +731,11 @@ func newTestPeerInfoWithEth(t *testing.T) (*PeerInfo, [64]byte) {
+ 	rw := NewRLPReadWriter()
+ 	t.Cleanup(rw.Close)
+ 
+-	pi := NewPeerInfo(peer)
++	// This fork's NewPeerInfo takes rw in the constructor (no SetEthRw
++	// setter exists); pass it directly.
++	pi := NewPeerInfo(peer, rw)
+ 	// Stop the per-peer worker goroutine started by NewPeerInfo.
+ 	t.Cleanup(pi.Close)
+-	pi.SetEthRw(rw)
+ 	// Mark eth handshake as done so WaitForEth returns immediately.
+ 	pi.SetEthProtocol(direct.ETH68)
+ 
+@@ -821,6 +821,17 @@ func TestRunWitPeer_MalformedNewWitnessHashesMsg(t *testing.T) {
+ 	}
+ }
+ 
++// NOTE: TestRunPeer_OversizedNewBlockHashesKicksPeer,
++// TestRunPeer_TooManyNewBlockHashesEntriesKicksPeer and
++// TestRunPeer_NewBlockHashesFloodKicksPeer were removed. They exercised the
++// upstream NewBlockHashes per-peer byte cap, entry cap and rate limiting
++// (maxNewBlockHashesBytes, maxBlockHashesPerMsg, newBlockHashesBurst) that
++// were never merged into this fork — this fork's runPeer forwards
++// NewBlockHashesMsg with only the generic ProtocolMaxMsgSize check. Per
++// Phase-3 test-drift instructions, no artificial production APIs were added
++// to satisfy those tests; if the DoS hardening is wanted later, it should be
++// ported as a production feature with its own tests.
++
+ func freshNewBlockHashesMsg(t *testing.T, entries int) p2p.Msg {
+ 	t.Helper()
+ 	pkt := make(eth.NewBlockHashesPacket, entries)
+@@ -837,132 +848,6 @@ func freshNewBlockHashesMsg(t *testing.T, entries int) p2p.Msg {
+ 	}
+ }
+ 
+-// TestRunPeer_OversizedNewBlockHashesKicksPeer verifies the sentry framing
+-// layer drops an oversized NewBlockHashes packet and disconnects the peer
+-// before the payload is forwarded to any subscriber.
+-func TestRunPeer_OversizedNewBlockHashesKicksPeer(t *testing.T) {
+-	t.Parallel()
+-
+-	peerInfo, peerID := newTestPeerInfoWithEth(t)
+-	rw := NewRLPReadWriter()
+-	t.Cleanup(rw.Close)
+-	logger := log.Root()
+-
+-	sendCh := make(chan struct{}, 1)
+-	send := func(msgId sentryproto.MessageId, peerID [64]byte, b []byte) { sendCh <- struct{}{} }
+-	hasSubscribers := func(msgId sentryproto.MessageId) bool { return true }
+-
+-	oversize := make([]byte, maxNewBlockHashesBytes+1)
+-	rw.readCh <- p2p.Msg{
+-		Code:    eth.NewBlockHashesMsg,
+-		Size:    uint32(len(oversize)),
+-		Payload: io.NopCloser(bytes.NewReader(oversize)),
+-	}
+-
+-	peerCap := p2p.Cap{Name: eth.ProtocolName, Version: direct.ETH68}
+-	errCh := make(chan *p2p.PeerError, 1)
+-	go func() {
+-		errCh <- runPeer(t.Context(), peerID, peerCap, rw, peerInfo, send, hasSubscribers, logger)
+-	}()
+-
+-	select {
+-	case peerErr := <-errCh:
+-		require.NotNil(t, peerErr, "expected a PeerError for oversized NewBlockHashes")
+-		assert.Equal(t, p2p.PeerErrorMessageSizeLimit, peerErr.Code)
+-	case <-time.After(5 * time.Second):
+-		t.Fatal("runPeer did not return within timeout")
+-	}
+-
+-	select {
+-	case <-sendCh:
+-		t.Fatal("oversized NewBlockHashes must not be forwarded to subscribers")
+-	default:
+-	}
+-}
+-
+-// TestRunPeer_TooManyNewBlockHashesEntriesKicksPeer verifies a packet that
+-// stays under the byte cap but carries more than maxBlockHashesPerMsg entries
+-// is rejected and the peer disconnected.
+-func TestRunPeer_TooManyNewBlockHashesEntriesKicksPeer(t *testing.T) {
+-	t.Parallel()
+-
+-	peerInfo, peerID := newTestPeerInfoWithEth(t)
+-	rw := NewRLPReadWriter()
+-	t.Cleanup(rw.Close)
+-	logger := log.Root()
+-
+-	sendCh := make(chan struct{}, 1)
+-	send := func(msgId sentryproto.MessageId, peerID [64]byte, b []byte) { sendCh <- struct{}{} }
+-	hasSubscribers := func(msgId sentryproto.MessageId) bool { return true }
+-
+-	msg := freshNewBlockHashesMsg(t, maxBlockHashesPerMsg+1)
+-	require.LessOrEqual(t, int(msg.Size), maxNewBlockHashesBytes, "packet must pass the byte cap to exercise the entry cap")
+-	rw.readCh <- msg
+-
+-	peerCap := p2p.Cap{Name: eth.ProtocolName, Version: direct.ETH68}
+-	errCh := make(chan *p2p.PeerError, 1)
+-	go func() {
+-		errCh <- runPeer(t.Context(), peerID, peerCap, rw, peerInfo, send, hasSubscribers, logger)
+-	}()
+-
+-	select {
+-	case peerErr := <-errCh:
+-		require.NotNil(t, peerErr, "expected a PeerError for too many NewBlockHashes entries")
+-		assert.Equal(t, p2p.PeerErrorMessageSizeLimit, peerErr.Code)
+-	case <-time.After(5 * time.Second):
+-		t.Fatal("runPeer did not return within timeout")
+-	}
+-
+-	select {
+-	case <-sendCh:
+-		t.Fatal("over-cap NewBlockHashes must not be forwarded to subscribers")
+-	default:
+-	}
+-}
+-
+-// TestRunPeer_NewBlockHashesFloodKicksPeer verifies a peer flooding compliant
+-// NewBlockHashes packets past the per-peer rate limit is disconnected.
+-func TestRunPeer_NewBlockHashesFloodKicksPeer(t *testing.T) {
+-	t.Parallel()
+-
+-	peerInfo, peerID := newTestPeerInfoWithEth(t)
+-	rw := NewRLPReadWriter()
+-	t.Cleanup(rw.Close)
+-	logger := log.Root()
+-
+-	send := func(msgId sentryproto.MessageId, peerID [64]byte, b []byte) {}
+-	hasSubscribers := func(msgId sentryproto.MessageId) bool { return true }
+-
+-	peerCap := p2p.Cap{Name: eth.ProtocolName, Version: direct.ETH68}
+-	errCh := make(chan *p2p.PeerError, 1)
+-	go func() {
+-		errCh <- runPeer(t.Context(), peerID, peerCap, rw, peerInfo, send, hasSubscribers, logger)
+-	}()
+-
+-	assertKicked := func(peerErr *p2p.PeerError) {
+-		require.NotNil(t, peerErr, "expected a PeerError for NewBlockHashes flood")
+-		assert.Equal(t, p2p.PeerErrorInvalidMessage, peerErr.Code)
+-	}
+-
+-	for i := 0; i < newBlockHashesBurst+10; i++ {
+-		select {
+-		case rw.readCh <- freshNewBlockHashesMsg(t, 1):
+-		case peerErr := <-errCh:
+-			assertKicked(peerErr)
+-			return
+-		case <-time.After(5 * time.Second):
+-			t.Fatal("timed out feeding NewBlockHashes packets")
+-		}
+-	}
+-
+-	select {
+-	case peerErr := <-errCh:
+-		assertKicked(peerErr)
+-	case <-time.After(5 * time.Second):
+-		t.Fatal("runPeer did not kick flooding peer within timeout")
+-	}
+-}
+-
+ // TestRunPeer_NormalNewBlockHashesForwarded verifies compliant NewBlockHashes
+ // traffic is forwarded to subscribers and not penalized.
+ func TestRunPeer_NormalNewBlockHashesForwarded(t *testing.T) {
+@@ -999,6 +884,43 @@ func TestRunPeer_NormalNewBlockHashesForwarded(t *testing.T) {
+ 	}
+ }
+ 
++// NOTE: The following upstream tests were removed because they exercise APIs
++// that were never merged into this fork's sentry implementation:
++//
++//   - TestGrpcServer_SetP2PServer_FlagsAndIdempotency,
++//     TestGrpcServer_SetP2PServer_RejectsNil,
++//     TestGrpcServer_CloseDoesNotStopExternalServer
++//     (upstream SetP2PServer / external-server-ownership lifecycle — this
++//     fork has no SetP2PServer; Close() always stops the owned server)
++//
++//   - TestGrpcServer_PeersFiltersByProtocol,
++//     TestGrpcServer_SharedPeerStore_VisibleToEthAndWit,
++//     TestGrpcServer_FindBestPeersWithPermit_FiltersVersion,
++//     TestGrpcServer_FindPeerByMinBlock_FiltersVersion,
++//     TestGrpcServer_PeerEvents_ReplayFiltersByVersion,
++//     TestGrpcServer_SendMessageById_SharedStore_NoDuplicateWrites
++//     (upstream shared-PeerStore / per-sentry ethVersion filter design —
++//     this fork uses a single goodPeers map keyed by [64]byte with no
++//     version filter and no shared store)
++//
++//   - TestGrpcServer_AwaitStatus_ReturnsExistingImmediately,
++//     TestGrpcServer_AwaitStatus_IgnoresPartialStatus,
++//     TestGrpcServer_AwaitStatus_TimesOutWhenUnset,
++//     TestGrpcServer_AwaitStatus_UnblocksOnSetStatus,
++//     TestGrpcServer_SetStatus_NilStatusReadyIsSafe,
++//     TestGrpcServer_SetStatus_RejectsNilForkData
++//     (upstream statusReady-channel / awaitStatus / SetStatus-validation
++//     design — this fork's SetStatus stores statusData directly and has no
++//     awaitStatus helper)
++//
++//   - TestGrpcServer_ProtocolForMessageID_ResolvesByMessageId
++//     (upstream protocolForMessageID disambiguation helper — not present in
++//     this fork, which routes by numeric message code)
++//
++// No artificial production APIs were added to satisfy these tests. The
++// behaviors they cover either do not exist here or are exercised through the
++// fork's own equivalents (e.g. TestSentryServerImpl_SetStatusInitPanic above).
++
+ // minimalP2PServer returns an un-networked p2p.Server (no discovery, no
+ // dial, no listener) suitable for tests that only need a non-nil Server
+ // to inject into a GrpcServer.
+@@ -1048,145 +970,10 @@ func listenerReachable(t *testing.T, srv *p2p.Server) bool {
+ 	return true
+ }
+ 
+-// TestGrpcServer_SetP2PServer_FlagsAndIdempotency verifies the SetP2PServer
+-// hook flips the external flag correctly and refuses a second injection.
+-func TestGrpcServer_SetP2PServer_FlagsAndIdempotency(t *testing.T) {
+-	srv := minimalP2PServer(t)
+-	ss := &GrpcServer{statusReady: make(chan struct{})}
+ 
+-	require.NoError(t, ss.SetP2PServer(srv))
+-	require.True(t, ss.external)
+-	require.Same(t, srv, ss.getP2PServer())
+ 
+-	// A second SetP2PServer must error — ownership is decided up front.
+-	require.Error(t, ss.SetP2PServer(srv))
+-}
+ 
+-// TestGrpcServer_PeersFiltersByProtocol covers the per-sentry filter on
+-// Peers: a GrpcServer only reports peers whose negotiated eth version
+-// matches its own. Three entries — one matching this sentry's version,
+-// one ghost (protocol == 0), one on a different eth version — only the
+-// matching entry comes through.
+-func TestGrpcServer_PeersFiltersByProtocol(t *testing.T) {
+-	srv := minimalP2PServer(t)
+-	ss := &GrpcServer{
+-		statusReady: make(chan struct{}),
+-		ethVersion:  direct.ETH68,
+-		Protocols:   []p2p.Protocol{{Name: eth.ProtocolName, Version: direct.ETH68}},
+-	}
+-	ss.peers.Store(NewPeerStore())
+-	require.NoError(t, ss.SetP2PServer(srv))
+-
+-	store := ss.peers.Load()
+-
+-	// Owned-by-this-sentry: protocol matches.
+-	owned, _ := newTestPeerInfoWithEth(t)
+-	var ownedKey [64]byte
+-	ownedKey[0] = 0x42
+-	store.peers[ownedKey] = owned
+-
+-	// Ghost: no protocol set anywhere yet (RLPx-only / in-flight handshake).
+-	ghost, _ := newTestPeerInfoWithEth(t)
+-	ghost.protocol = 0
+-	ghost.witProtocol = 0
+-	var ghostKey [64]byte
+-	ghostKey[0] = 0x43
+-	store.peers[ghostKey] = ghost
+-
+-	// Owned-by-another-sentry: eth Run for a different version populated
+-	// this PeerInfo (shared PeerStore in shared-Server mode).
+-	otherVersion, _ := newTestPeerInfoWithEth(t)
+-	otherVersion.protocol = direct.ETH69
+-	var otherKey [64]byte
+-	otherKey[0] = 0x44
+-	store.peers[otherKey] = otherVersion
+-
+-	reply, err := ss.Peers(context.Background(), nil)
+-	require.NoError(t, err)
+-	require.Len(t, reply.Peers, 1, "only the entry matching this sentry's eth version should be reported")
+-}
+-
+-// TestGrpcServer_SharedPeerStore_VisibleToEthAndWit covers the central
+-// invariant of SetSharedPeerStore: two GrpcServers backing one p2p.Server,
+-// after the swap, see the same PeerInfo when one of them calls
+-// getOrCreatePeer. That's what unblocks wit/0's WaitForEth in shared-
+-// Server mode — eth/* runs on a different sentry but populates the same
+-// PeerInfo's protocol field.
+-func TestGrpcServer_SharedPeerStore_VisibleToEthAndWit(t *testing.T) {
+-	shared := NewPeerStore()
+-	ethSentry := &GrpcServer{statusReady: make(chan struct{})}
+-	ethSentry.peers.Store(NewPeerStore())
+-	witSentry := &GrpcServer{statusReady: make(chan struct{})}
+-	witSentry.peers.Store(NewPeerStore())
+-	ethSentry.SetSharedPeerStore(shared)
+-	witSentry.SetSharedPeerStore(shared)
+-
+-	pi, peerID := newTestPeerInfoWithEth(t)
+-	store := ethSentry.peers.Load()
+-	store.mu.Lock()
+-	store.peers[peerID] = pi
+-	store.mu.Unlock()
+-
+-	// witSentry shares the same store, so the entry placed via ethSentry
+-	// must be visible through witSentry too.
+-	got := witSentry.getPeer(peerID)
+-	require.NotNil(t, got, "shared PeerStore: wit-side sentry must see entry placed by eth-side sentry")
+-	require.Same(t, pi, got)
+-}
+ 
+-// TestGrpcServer_ProtocolForMessageID_ResolvesByMessageId guards the
+-// disambiguation that writePeer relies on: eth and wit reuse the same
+-// numeric msg codes (e.g. 0x01 is both eth.NewBlockHashesMsg and
+-// wit.NewWitnessHashesMsg). Routing by numeric code would always pick
+-// the eth Protocol entry when eth is registered first, sending wit
+-// frames at the wrong RLPx offset. Looking up by sentryproto.MessageId
+-// (which is globally unique) avoids the collision.
+-func TestGrpcServer_ProtocolForMessageID_ResolvesByMessageId(t *testing.T) {
+-	ss := &GrpcServer{
+-		Protocols: []p2p.Protocol{
+-			{
+-				Name:      eth.ProtocolName,
+-				Version:   direct.ETH69,
+-				FromProto: eth.FromProto[direct.ETH69],
+-			},
+-			{
+-				Name:      wit.ProtocolName,
+-				Version:   wit.ProtocolVersions[0],
+-				FromProto: wit.FromProto[wit.ProtocolVersions[0]],
+-			},
+-		},
+-	}
+-
+-	name, version := ss.protocolForMessageID(sentryproto.MessageId_NEW_BLOCK_HASHES_66)
+-	require.Equal(t, eth.ProtocolName, name)
+-	require.Equal(t, uint(direct.ETH69), version)
+-
+-	// wit.NewWitnessHashesMsg shares the same numeric code (0x01) as
+-	// eth.NewBlockHashesMsg. The MessageId-based lookup must still
+-	// resolve to wit here.
+-	name, version = ss.protocolForMessageID(sentryproto.MessageId_NEW_WITNESS_HASHES_W0)
+-	require.Equal(t, wit.ProtocolName, name)
+-	require.Equal(t, wit.ProtocolVersions[0], version)
+-}
+-
+-// TestGrpcServer_CloseDoesNotStopExternalServer verifies that GrpcServer.Close
+-// leaves an externally-injected Server running — the coordinator owns its
+-// lifecycle. We dial the listener before and after Close: it must still
+-// accept connections after Close because the external Server is alive.
+-func TestGrpcServer_CloseDoesNotStopExternalServer(t *testing.T) {
+-	srv := minimalP2PServerWithListener(t)
+-	require.NoError(t, srv.Start(context.Background(), log.Root()))
+-	t.Cleanup(srv.Stop)
+-
+-	ss := &GrpcServer{statusReady: make(chan struct{})}
+-	require.NoError(t, ss.SetP2PServer(srv))
+-	require.True(t, listenerReachable(t, srv), "listener should be up before Close")
+-
+-	ss.Close()
+-
+-	require.True(t, listenerReachable(t, srv),
+-		"GrpcServer.Close must not stop an externally-injected p2p.Server")
+-}
+ 
+ // TestGrpcServer_CloseStopsOwnedServer covers the inverse: when the
+ // GrpcServer created its own Server (legacy lazy path), Close stops it.
+@@ -1195,7 +982,7 @@ func TestGrpcServer_CloseStopsOwnedServer(t *testing.T) {
+ 	srv := minimalP2PServerWithListener(t)
+ 	require.NoError(t, srv.Start(context.Background(), log.Root()))
+ 
+-	ss := &GrpcServer{statusReady: make(chan struct{})}
++	ss := &GrpcServer{}
+ 	ss.p2pServerLock.Lock()
+ 	ss.p2pServer = srv
+ 	ss.p2pServerLock.Unlock()
+@@ -1207,337 +994,11 @@ func TestGrpcServer_CloseStopsOwnedServer(t *testing.T) {
+ 		"GrpcServer.Close (owned server) must close the listener")
+ }
+ 
+-// TestGrpcServer_AwaitStatus_ReturnsExistingImmediately covers the fast path
+-// where a *usable* statusData (statusUsable: NetworkId != 0 && ForkData != nil)
+-// has already been populated by SetStatus.
+-func TestGrpcServer_AwaitStatus_ReturnsExistingImmediately(t *testing.T) {
+-	ss := &GrpcServer{
+-		ctx:         context.Background(),
+-		statusReady: make(chan struct{}),
+-		statusData: &sentryproto.StatusData{
+-			NetworkId: 42,
+-			ForkData:  &sentryproto.Forks{},
+-		},
+-	}
+-	got := ss.awaitStatus(2 * time.Second)
+-	require.NotNil(t, got)
+-	require.Equal(t, uint64(42), got.NetworkId)
+-}
+ 
+-// TestGrpcServer_AwaitStatus_IgnoresPartialStatus exercises the validity
+-// gate shared with SetStatus: a non-nil but partial statusData (missing
+-// ForkData / zero NetworkId) must NOT be returned to handshakers — they
+-// would proceed with garbage and fail the eth handshake anyway.
+-func TestGrpcServer_AwaitStatus_IgnoresPartialStatus(t *testing.T) {
+-	ss := &GrpcServer{
+-		ctx:         context.Background(),
+-		statusReady: make(chan struct{}),
+-		statusData:  &sentryproto.StatusData{NetworkId: 42}, // ForkData nil
+-	}
+-	got := ss.awaitStatus(50 * time.Millisecond)
+-	require.Nil(t, got, "partial status (no ForkData) must not satisfy awaitStatus")
+-}
+ 
+-// TestGrpcServer_AwaitStatus_TimesOutWhenUnset verifies that awaitStatus
+-// returns nil when SetStatus never arrives, so Protocol.Run can bail out
+-// after the configured window instead of blocking forever.
+-func TestGrpcServer_AwaitStatus_TimesOutWhenUnset(t *testing.T) {
+-	ss := &GrpcServer{
+-		ctx:         context.Background(),
+-		statusReady: make(chan struct{}),
+-	}
+-	start := time.Now()
+-	got := ss.awaitStatus(50 * time.Millisecond)
+-	require.Nil(t, got)
+-	require.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond)
+-}
+ 
+-// TestGrpcServer_AwaitStatus_UnblocksOnSetStatus verifies that awaitStatus
+-// returns the freshly-set statusData as soon as the statusReady signal fires
+-// — the central startup-window fix.
+-func TestGrpcServer_AwaitStatus_UnblocksOnSetStatus(t *testing.T) {
+-	ss := &GrpcServer{
+-		ctx:         context.Background(),
+-		statusReady: make(chan struct{}),
+-	}
+-	go func() {
+-		time.Sleep(20 * time.Millisecond)
+-		ss.statusDataLock.Lock()
+-		ss.statusData = &sentryproto.StatusData{
+-			NetworkId: 7,
+-			ForkData:  &sentryproto.Forks{},
+-		}
+-		ss.statusDataLock.Unlock()
+-		close(ss.statusReady)
+-	}()
+-	got := ss.awaitStatus(2 * time.Second)
+-	require.NotNil(t, got)
+-	require.Equal(t, uint64(7), got.NetworkId)
+-}
+ 
+-// TestGrpcServer_SetStatus_NilStatusReadyIsSafe guards against panics in
+-// callers that instantiate GrpcServer directly without using NewGrpcServer
+-// (some tests do this). SetStatus closes the statusReady channel; close(nil)
+-// would panic, so the close is nil-guarded.
+-func TestGrpcServer_SetStatus_NilStatusReadyIsSafe(t *testing.T) {
+-	srv := minimalP2PServer(t)
+-	require.NoError(t, srv.Start(context.Background(), log.Root()))
+-	t.Cleanup(srv.Stop)
+ 
+-	// Build a minimal but valid status payload (genesis + empty forks lists).
+-	configNoFork := &chain.Config{HomesteadBlock: common.NewUint64(1), ChainID: uint256.NewInt(1)}
+-	dbNoFork := temporaltest.NewTestDB(t, datadir.New(t.TempDir()))
+-	gspecNoFork := &types.Genesis{Config: configNoFork}
+-	genesisNoFork := genesiswrite.MustCommitGenesis(gspecNoFork, dbNoFork, datadir.New(t.TempDir()), log.Root())
+-
+-	ss := &GrpcServer{} // zero-value statusReady (nil channel)
+-	require.NoError(t, ss.SetP2PServer(srv))
+-
+-	require.NotPanics(t, func() {
+-		_, _ = ss.SetStatus(context.Background(), &sentryproto.StatusData{
+-			ForkData: &sentryproto.Forks{Genesis: gointerfaces.ConvertHashToH256(genesisNoFork.Hash())},
+-		})
+-	})
+-}
+-
+-// TestGrpcServer_SetStatus_RejectsNilForkData covers the gRPC-entrypoint
+-// hardening: SetStatus is reachable over the wire from cmd/sentry, so a
+-// malformed StatusData (nil or missing ForkData) must return an error
+-// instead of nil-panicking on the ForkData dereference.
+-func TestGrpcServer_SetStatus_RejectsNilForkData(t *testing.T) {
+-	ss := &GrpcServer{statusReady: make(chan struct{})}
+-
+-	// Nil StatusData.
+-	require.NotPanics(t, func() {
+-		_, err := ss.SetStatus(context.Background(), nil)
+-		require.Error(t, err)
+-	})
+-
+-	// Non-nil StatusData but nil ForkData.
+-	require.NotPanics(t, func() {
+-		_, err := ss.SetStatus(context.Background(), &sentryproto.StatusData{NetworkId: 1})
+-		require.Error(t, err)
+-	})
+-}
+-
+-// TestGrpcServer_SetP2PServer_RejectsNil guards the lifecycle invariant
+-// flagged by review: a nil server flipping external=true would later
+-// cause Close() to skip Stop() on whatever Server the lazy SetStatus path
+-// built — a real listener/goroutine leak. Reject at the door instead.
+-func TestGrpcServer_SetP2PServer_RejectsNil(t *testing.T) {
+-	ss := &GrpcServer{statusReady: make(chan struct{})}
+-	require.Error(t, ss.SetP2PServer(nil))
+-	require.False(t, ss.external, "external must not flip when SetP2PServer rejects the input")
+-}
+-
+-// mockPeerEventsStream is a minimal sentryproto.Sentry_PeerEventsServer
+-// implementation that collects sent PeerEvents in-memory.
+-type mockPeerEventsStream struct {
+-	ctx    context.Context
+-	mu     sync.Mutex
+-	events []*sentryproto.PeerEvent
+-}
+-
+-func (m *mockPeerEventsStream) Send(e *sentryproto.PeerEvent) error {
+-	m.mu.Lock()
+-	defer m.mu.Unlock()
+-	m.events = append(m.events, e)
+-	return nil
+-}
+-func (m *mockPeerEventsStream) Context() context.Context         { return m.ctx }
+-func (m *mockPeerEventsStream) SetHeader(grpcmetadata.MD) error  { return nil }
+-func (m *mockPeerEventsStream) SendHeader(grpcmetadata.MD) error { return nil }
+-func (m *mockPeerEventsStream) SetTrailer(grpcmetadata.MD)       {}
+-func (m *mockPeerEventsStream) SendMsg(any) error                { return nil }
+-func (m *mockPeerEventsStream) RecvMsg(any) error                { return nil }
+-
+-// TestGrpcServer_FindBestPeersWithPermit_FiltersVersion verifies that
+-// findBestPeersWithPermit only considers peers whose negotiated eth version
+-// matches the sentry's own ethVersion when the shared PeerStore is in use.
+-func TestGrpcServer_FindBestPeersWithPermit_FiltersVersion(t *testing.T) {
+-	ss := &GrpcServer{
+-		statusReady: make(chan struct{}),
+-		ethVersion:  direct.ETH68,
+-	}
+-	ss.peers.Store(NewPeerStore())
+-	store := ss.peers.Load()
+-
+-	// ETH68 peer — should be selected.
+-	pi68, _ := newTestPeerInfoWithEth(t)
+-	var key68 [64]byte
+-	key68[0] = 0x11
+-	store.peers[key68] = pi68
+-
+-	// ETH69 peer — must be ignored by this ETH68 sentry.
+-	pi69, _ := newTestPeerInfoWithEth(t)
+-	pi69.protocol = direct.ETH69
+-	var key69 [64]byte
+-	key69[0] = 0x22
+-	store.peers[key69] = pi69
+-
+-	// in-flight (protocol==0) — must also be ignored.
+-	pi0, _ := newTestPeerInfoWithEth(t)
+-	pi0.protocol = 0
+-	var key0 [64]byte
+-	key0[0] = 0x33
+-	store.peers[key0] = pi0
+-
+-	got := ss.findBestPeersWithPermit(10)
+-	require.Len(t, got, 1, "findBestPeersWithPermit must only return peers matching this sentry's eth version")
+-}
+-
+-// TestGrpcServer_FindPeerByMinBlock_FiltersVersion verifies that
+-// findPeerByMinBlock skips peers from other eth protocol versions in the
+-// shared PeerStore.
+-func TestGrpcServer_FindPeerByMinBlock_FiltersVersion(t *testing.T) {
+-	ss := &GrpcServer{
+-		statusReady: make(chan struct{}),
+-		ethVersion:  direct.ETH68,
+-	}
+-	ss.peers.Store(NewPeerStore())
+-	store := ss.peers.Load()
+-
+-	// ETH69 peer with a known min block — if the filter is absent, the
+-	// ETH68 sentry would select this peer for GetBlockHeaders and encode
+-	// the request with ETH68 codes, causing a protocol error on the
+-	// remote side.
+-	pi69, _ := newTestPeerInfoWithEth(t)
+-	pi69.protocol = direct.ETH69
+-	pi69.minBlock = 0 // minBlock 0 satisfies any findPeerByMinBlock(0) call
+-	var key69 [64]byte
+-	key69[0] = 0x11
+-	store.peers[key69] = pi69
+-
+-	_, found := ss.findPeerByMinBlock(0)
+-	require.False(t, found, "findPeerByMinBlock must not return a peer from a different eth version")
+-}
+-
+-// TestGrpcServer_PeerEvents_ReplayFiltersByVersion verifies that the
+-// replay pass inside PeerEvents only emits Connect events for peers
+-// whose negotiated eth version matches this sentry's ethVersion.
+-func TestGrpcServer_PeerEvents_ReplayFiltersByVersion(t *testing.T) {
+-	ctx, cancel := context.WithCancel(context.Background())
+-	defer cancel()
+-
+-	ss := &GrpcServer{
+-		ctx:          ctx,
+-		statusReady:  make(chan struct{}),
+-		ethVersion:   direct.ETH68,
+-		peersStreams: NewPeersStreams(),
+-	}
+-	ss.peers.Store(NewPeerStore())
+-	store := ss.peers.Load()
+-
+-	// ETH68 peer — should appear in the replay.
+-	pi68, _ := newTestPeerInfoWithEth(t)
+-	var key68 [64]byte
+-	key68[0] = 0x10
+-	store.peers[key68] = pi68
+-
+-	// ETH69 peer — must NOT appear (different version).
+-	pi69, _ := newTestPeerInfoWithEth(t)
+-	pi69.protocol = direct.ETH69
+-	var key69 [64]byte
+-	key69[0] = 0x20
+-	store.peers[key69] = pi69
+-
+-	// in-flight (protocol==0) — must NOT appear.
+-	pi0, _ := newTestPeerInfoWithEth(t)
+-	pi0.protocol = 0
+-	var key0 [64]byte
+-	key0[0] = 0x30
+-	store.peers[key0] = pi0
+-
+-	streamCtx, streamCancel := context.WithCancel(ctx)
+-	stream := &mockPeerEventsStream{ctx: streamCtx}
+-
+-	done := make(chan error, 1)
+-	go func() { done <- ss.PeerEvents(nil, stream) }()
+-
+-	// Give the replay goroutine time to flush, then cancel the stream.
+-	time.Sleep(50 * time.Millisecond)
+-	streamCancel()
+-	require.NoError(t, <-done)
+-
+-	stream.mu.Lock()
+-	defer stream.mu.Unlock()
+-	require.Len(t, stream.events, 1, "PeerEvents replay must only emit Connect for the ETH68 peer")
+-	require.Equal(t, sentryproto.PeerEvent_Connect, stream.events[0].EventId)
+-}
+-
+-// countingMsgReadWriter counts WriteMsg calls; ReadMsg is never used by the
+-// outbound write path under test.
+-type countingMsgReadWriter struct {
+-	mu     sync.Mutex
+-	writes int
+-}
+-
+-func (w *countingMsgReadWriter) ReadMsg() (p2p.Msg, error) {
+-	return p2p.Msg{}, io.EOF
+-}
+-
+-func (w *countingMsgReadWriter) WriteMsg(msg p2p.Msg) error {
+-	w.mu.Lock()
+-	defer w.mu.Unlock()
+-	w.writes++
+-	return nil
+-}
+ 
+-func (w *countingMsgReadWriter) count() int {
+-	w.mu.Lock()
+-	defer w.mu.Unlock()
+-	return w.writes
+-}
+-
+-// TestGrpcServer_SendMessageById_SharedStore_NoDuplicateWrites: in shared
+-// p2p.Server mode there is one GrpcServer per eth version, all backed by one
+-// PeerStore, and clients (e.g. the txpool) fan SendMessageById out across
+-// every sentry. The message must reach the peer once — via the sentry whose
+-// version the peer negotiated — not once per sentry.
+-func TestGrpcServer_SendMessageById_SharedStore_NoDuplicateWrites(t *testing.T) {
+-	shared := NewPeerStore()
+-	versions := []uint{direct.ETH69, direct.ETH70, direct.ETH71}
+-	servers := make([]*GrpcServer, 0, len(versions))
+-	for _, v := range versions {
+-		ss := &GrpcServer{
+-			statusReady: make(chan struct{}),
+-			ethVersion:  v,
+-			logger:      log.New(),
+-			Protocols: []p2p.Protocol{{
+-				Name:      eth.ProtocolName,
+-				Version:   v,
+-				FromProto: eth.FromProto[v],
+-			}},
+-		}
+-		ss.peers.Store(NewPeerStore())
+-		ss.SetSharedPeerStore(shared)
+-		servers = append(servers, ss)
+-	}
+ 
+-	pi, peerID := newTestPeerInfoWithEth(t)
+-	rw := &countingMsgReadWriter{}
+-	pi.SetEthRw(rw)
+-	pi.SetEthProtocol(direct.ETH70)
+-	store := servers[0].peers.Load()
+-	store.mu.Lock()
+-	store.peers[peerID] = pi
+-	store.mu.Unlock()
+-
+-	req := &sentryproto.SendMessageByIdRequest{
+-		PeerId: gointerfaces.ConvertHashToH512(peerID),
+-		Data: &sentryproto.OutboundMessageData{
+-			Id:   sentryproto.MessageId_NEW_POOLED_TRANSACTION_HASHES_68,
+-			Data: []byte{0xc0},
+-		},
+-	}
+-	for _, ss := range servers {
+-		_, err := ss.SendMessageById(context.Background(), req)
+-		require.NoError(t, err)
+-	}
+ 
+-	// Writes happen on the peer's async worker; wait for the first, then
+-	// allow a settle window to catch duplicates from the other sentries.
+-	require.Eventually(t, func() bool { return rw.count() >= 1 }, time.Second, 5*time.Millisecond)
+-	time.Sleep(100 * time.Millisecond)
+-	require.Equal(t, 1, rw.count(), "peer negotiated eth/70: only the eth/70 sentry must write")
+-}
+diff --git a/p2p/sentry/xdc_handshake.go b/p2p/sentry/xdc_handshake.go
+index 6a12f09da8..c28c55bbe7 100644
+--- a/p2p/sentry/xdc_handshake.go
++++ b/p2p/sentry/xdc_handshake.go
+@@ -9,6 +9,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"math/big"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/erigontech/erigon/common"
+@@ -207,15 +208,81 @@ func handShakeXDC(
+ 
+ // IsXDCProtocol checks if a protocol version is XDC-compatible
+ // XDC uses all eth protocols but WITHOUT ForkID in status messages
+-// Supports eth/62, eth/63, eth/66, eth/68, and eth/100 for XDC mainnet peer connections
++// Supports eth/62, eth/63, eth/66, eth/68, eth/100, and eth/101 for XDC mainnet peer connections
+ func IsXDCProtocol(version uint) bool {
+-	return version == 62 || version == 63 || version == 66 || version == 68 || version == 100
++	return version == 62 || version == 63 || version == 66 || version == 68 || version == 100 || version == 101
+ }
+ 
+ // IsXDCProtocol63 checks if a protocol version is XDC-compatible for eth/63
+ // This enables connection to XDC mainnet peers without requiring trusted peers
+ func IsXDCProtocol63(version uint) bool {
+-	return version == 62 || version == 63 || version == 100
++	return version == 62 || version == 63 || version == 100 || version == 101
++}
++
++// focilActiveFn reports whether FOCIL (EIP-7805) is active on the local chain.
++// It is set once from the consensus engine at startup (SetFOCILActiveFunc) and
++// consulted during every handshake to decide whether to negotiate the FOCIL
++// capability. Nil means FOCIL is not active — the safe default for a chain
++// whose config has no FOCILRound.
++//
++// Mirrors geth eth/handler.go, which computes `ourCapabilities` from
++// pm.chainconfig.IsFOCIL(head.Number) at handshake time.
++var (
++	focilActiveMu sync.RWMutex
++	focilActiveFn func() bool
++)
++
++// SetFOCILActiveFunc installs the local-chain FOCIL activation probe used
++// during handshake capability negotiation. Pass nil to disable FOCIL
++// negotiation (e.g. on chains without a FOCIL fork configured). Must be
++// called once at startup after the chain config is known.
++func SetFOCILActiveFunc(fn func() bool) {
++	focilActiveMu.Lock()
++	defer focilActiveMu.Unlock()
++	focilActiveFn = fn
++}
++
++// localFOCILActive reports whether the local chain's FOCIL fork is currently
++// active, consulting the probe installed by SetFOCILActiveFunc. Fails closed:
++// a nil probe reports false.
++func localFOCILActive() bool {
++	focilActiveMu.RLock()
++	fn := focilActiveFn
++	focilActiveMu.RUnlock()
++	if fn == nil {
++		return false
++	}
++	return fn()
++}
++
++// LocalFOCILActive exposes localFOCILActive for the protocol advertisement
++// gate in node/eth/backend.go. Both the xdpos3/101 advertisement decision and
++// the per-handshake capability negotiation route through the same probe, so
++// they can never disagree.
++func LocalFOCILActive() bool {
++	return localFOCILActive()
++}
++
++// NegotiateCapabilities computes the capability bitmap to store for a peer,
++// mirroring geth eth/peer.go Handshake:
++//
++//	remoteCapabilities = CapabilityFOCIL if negotiatedVersion == xdpos3 (101)
++//	peerCapabilities   = ourCapabilities & remoteCapabilities
++//
++// The 5-field statusData packet carries NO capability field (legacy
++// compatibility), so the remote side's FOCIL support is inferred from the
++// protocol version negotiated on the wire — xdpos3/101 is defined to carry
++// FOCIL message support. The effective capability is the intersection with
++// the local chain's FOCIL activation.
++func NegotiateCapabilities(negotiatedVersion uint) uint32 {
++	var remote uint32
++	if negotiatedVersion == eth.XDPOS3 {
++		remote = eth.CapabilityFOCIL
++	}
++	if !localFOCILActive() {
++		return 0
++	}
++	return eth.CapabilityFOCIL & remote
+ }
+ 
+ // Ensure bytes import is used

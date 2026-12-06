@@ -1,0 +1,4 @@
+source=https://github.com/XDCIndia/xOneRS.git
+branch=main
+HEAD=5d121081e85d96c1960f75912c08d7c75dc1e72b
+origin_main=5d121081e85d96c1960f75912c08d7c75dc1e72b

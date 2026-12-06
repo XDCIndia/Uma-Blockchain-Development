@@ -1,0 +1,5 @@
+source=https://github.com/XDCIndia/go-ethereum.git
+branch=master
+HEAD=1b4b7a6308d8e7fe0a0773ecfdc71795c2aebcb8
+origin_main=origin/main
+1b4b7a6308d8e7fe0a0773ecfdc71795c2aebcb8

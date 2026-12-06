@@ -1,0 +1,4 @@
+source=https://github.com/XDCIndia/erigon-xdc.git
+branch=experiment/xdpos3-101
+HEAD=1ccfe435847bcedcec5d651f4514fb7ec3429c94
+origin_main=1ccfe435847bcedcec5d651f4514fb7ec3429c94
