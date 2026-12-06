@@ -22,3 +22,7 @@ backups/
 *.dylib
 *.exe
 *.test
+*.backup
+*.pre-*
+*.bak.*
+*.bak
