@@ -38,3 +38,6 @@ secrets/keys/tokens/.env/keystore/jwt/wallet; chaindata/backups/db; binaries; ju
 
 ## Pending (subsequent commits)
 full XoneGo source, Erigon numeric benchmarks + safe logs, Net2040 safe logs, EIP-8037 consolidation, Reth/Nethermind/Besu snapshots, full per-commit enumeration. **Not claimed complete.**
+
+## Incremental update (this commit)
+Recovered (safe docs): `docs/EIP-8037/*`,`docs/XoneGo/*`,`docs/Erigon/*`,`docs/Multi-Client/*`. `REMAINING_WORK.md`. XoneGo source + Erigon numeric evidence + safe Net2040 logs + full multi-client snapshots still pending (not claimed). Secrets/binary/db scan clean; `git diff --check` run.

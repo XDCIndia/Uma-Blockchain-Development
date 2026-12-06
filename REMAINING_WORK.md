@@ -1,0 +1,12 @@
+# REMAINING_WORK (honest; nothing fabricated)
+
+First version `83853c2` + this incremental update. Pending; not claimed complete. Originals untouched.
+
+- **XoneGo**: source repo not fully confirmed (xone-rs binary + `xone-snap-test/xOneRS` + `xdc-node-net2040-xone-rs` + `xdc-node-net2040-xone-rs/xone-rs`); recovered `xone-go-resource-optimization-plan.md` (read-only/awaiting-approval); `xone-go-deep-dive.md` EMPTY; sync/mint not numerically verified. Need actual XoneGo source + safe logs.
+- **Erigon**: recovered `optimizing-storage.md`, `disk-sizes.json`, `erigon-mdbx-compact`. **Storage-reduction vs Geth Snap Sync: no validated numeric measurements; `sync-measure.sh` exists not run; not invented.** Need measured disk/sync + hardware/config/sync-mode + safe logs. `erigon-xdc-xdpos3` snapshot pending.
+- **EIP-8037**: recovered `DESIGN.md`,`DESIGN-REVIEW.md`,`G1-FINAL-REVIEW.md`,`G1-READINESS.md`,`NEXT-STEPS.md`,`EIP8037_PORTING_MATRIX.md`,`XDPoSChain-transaction-map.md`. `XDPoSChain-eip8037-dev` `eip-8037-amsterdam`. **Not merged; no P2.3/P2.4 impact; separate.** Full source snapshot pending.
+- **Multi-client**: recovered client comparison docs. Reth/Nethermind/Besu/XDCIndia-Geth full snapshots + safe results pending. BlockSigner/XDPoS V1→V2 evidence pending.
+- **Geth Snap Sync/Net2040**: `geth-snap-test`,`xdc-net2040-geth-snap`,`xdc-apothem-geth-snap-*`,`xdc-geth-exact`, chain 2040; RLP/decoding; **safe logs not copied (secrets); no numbers.** Pending safe evidence.
+- **FOCIL**: complete in first version; no further.
+- **XDPoSChain/EIP-8141/EIP-7951**: complete scoped; no P2.3/P2.4.
+- **Security**: re-scan; exclude secrets/keys/tokens/.env/keystore/jwt/chaindata/backups/db/binaries/junk; no unverified benchmarks.

@@ -23,3 +23,6 @@ Requires Go. Source pinned `2d30685b4` + apply `implementations/XDPoSChain/eip81
 
 ## Safety
 No credentials, private keys, tokens, `.env`, keystore, jwt, chaindata, backups, binaries, junk. Verify before any push.
+
+## Recovered docs
+EIP-8037, XoneGo, Erigon, Multi-Client, Geth-Snap-Sync; see `REMAINING_WORK.md`.

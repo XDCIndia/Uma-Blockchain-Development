@@ -12,3 +12,5 @@ Window: last ~3–4 months (2026-08→2026-12). Dates from git. Upstream-by-othe
 - **Geth Snap Sync / Net2040 chain 2040** `geth-snap-test`, `xdc-net2040-geth-snap`, `xdc-apothem-geth-snap-*`, `xdc-geth-exact` (~2026-09–11); RLP/decoding fixes; logs. Pending safe log copy.
 - **Reth/Nethermind/Besu/XDCIndia Geth** builds/mixed-client/XDPoS V1/V2 (~2026-09–11). Pending.
 - **P2.2.8 final validation** (this session): gofmt/goimports, make all, make quick-test, make test, git diff --check PASS; no commit of source; consolidation first version pushed here.
+
+- **Incremental update (this commit)**: recovered EIP-8037 design/G1 + porting-matrix + transaction-map; XoneGo resource plan (empty deep-dive); Erigon optimizing-storage + disk-sizes + mdbx-compact; multi-client comparison; `REMAINING_WORK.md`. No new benchmarks; no source modifications.
