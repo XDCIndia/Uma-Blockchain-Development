@@ -26,3 +26,6 @@ backups/
 *.pre-*
 *.bak.*
 *.bak
+password.txt
+address.txt
+*password*
