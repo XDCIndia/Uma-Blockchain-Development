@@ -1,0 +1,2 @@
+# XoneGo reference (pending source)
+XoneGo / `xone-rs`; mixed-client XDPoS; startup/sync/consensus/sealing/peer; genesis; scripts/results; `xone-rs` binary; `xone-snap-test/xOneRS`,`xdc-node-net2040-xone-rs`,`xdc-node-net2040-xone-rs/xone-rs`. `xone-go-resource-optimization-plan.md` read-only/awaiting-approval. `Uma-Boyan.../xone-go-deep-dive.md` EMPTY. `XDCIndia` xone branches. **XoneGo source repo not confirmed; no sync/mint claims verified.** Pending.

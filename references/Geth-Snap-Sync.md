@@ -1,0 +1,2 @@
+# Geth Snap Sync reference (pending safe logs)
+`XDCIndia/go-ethereum` `geth-snap-test`,`~/projects/geth-snap-test`,`xdc-net2040-geth-snap`,`xdc-apothem-geth-snap-test`,`xdc-apothem-geth-snap-corrected`,`xdc-geth-exact`,`xdposchain-source-check`. Custom Snap Sync; **XDC Net2040 chain 2040**; header sync; peer discovery; RLP/decoding fixes (`before-rlp-fix`,`pathdb-rlp-import`,`london-block`,`1352/1359`,`gap-checkpoint`,`merge upstream go-ethereum v1.17.6`); storage/speed; `net2040-geth*.log`,`network-start.log`. Logs NOT copied (secrets). No invented numbers. Pending.

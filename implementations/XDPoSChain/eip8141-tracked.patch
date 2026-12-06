@@ -1,0 +1,1036 @@
+diff --git a/core/chainconfig_equal_test.go b/core/chainconfig_equal_test.go
+index 01971577aa..fac39aa829 100644
+--- a/core/chainconfig_equal_test.go
++++ b/core/chainconfig_equal_test.go
+@@ -28,6 +28,7 @@ var chainConfigDigestCoveredFields = []string{
+ 	"EIP155Block",
+ 	"EIP158Block",
+ 	"EIP1559Block",
++	"EIP8141Block",
+ 	"Ethash",
+ 	"Gas50xBlock",
+ 	"HomesteadBlock",
+@@ -477,9 +478,9 @@ func TestHashChainConfigSemanticGoldenVectors(t *testing.T) {
+ 		want string
+ 	}{
+ 		{name: "nil", cfg: nil, want: "47dc540c94ceb704a23875c11273e16bb0b8a87aed84de911f2133568115f254"},
+-		{name: "testnet", cfg: params.TestnetChainConfig.Clone(), want: "7dbc7e67764fdbb08a5774c63f2b73e9ea3cc1d483f1b3f360944b1c97fd4b08"},
+-		{name: "mainnet", cfg: params.XDCMainnetChainConfig.Clone(), want: "9076222c6783f37836c868190b78c7abe0b4d0d3fce93dc0aa12a6bc8b6ddcd3"},
+-		{name: "testnet-berlin-drift", cfg: testnetBerlinDrift, want: "365842abd836bdd13ab9dd40ef66357145f3233ff0a1b455c71f5401c4c8dc71"},
++		{name: "testnet", cfg: params.TestnetChainConfig.Clone(), want: "c0369a8f593f43e182f1b43d3ae271f376b20fc93c5cb19c6cf02683a9bf3dd0"},
++		{name: "mainnet", cfg: params.XDCMainnetChainConfig.Clone(), want: "1f2e4d42e7bcf033fa42c8ce2cdf971a69e05bbe1ca39e80476ef43d9fb0471f"},
++		{name: "testnet-berlin-drift", cfg: testnetBerlinDrift, want: "fc76a60e52477c5f056be806a9c22590cb2209e80e21c55216ad37d6e8010ec0"},
+ 	}
+ 
+ 	for _, test := range tests {
+diff --git a/core/genesis_test.go b/core/genesis_test.go
+index caff694925..0314e0dc73 100644
+--- a/core/genesis_test.go
++++ b/core/genesis_test.go
+@@ -141,6 +141,7 @@ func TestCloneChainConfigDeepCopiesMigratedForkBlocks(t *testing.T) {
+ 		TIPUpgradeRewardBlock:       big.NewInt(190),
+ 		TIPUpgradePenaltyBlock:      big.NewInt(200),
+ 		TIPEpochHalvingBlock:        big.NewInt(210),
++		EIP8141Block:                big.NewInt(220),
+ 	}
+ 	clone := original.Clone()
+ 	if clone == nil {
+diff --git a/core/state/journal.go b/core/state/journal.go
+index 2dfdafbfdd..47673dff33 100644
+--- a/core/state/journal.go
++++ b/core/state/journal.go
+@@ -182,6 +182,12 @@ func (j *journal) transientStateChange(addr common.Address, key, prev common.Has
+ 	})
+ }
+ 
++// transientStorageClear records the transient storage map being replaced. The
++// previous map is retained so that reverting across the clear restores it.
++func (j *journal) transientStorageClear(prev transientStorage) {
++	j.append(transientStorageClearChange{prev: prev})
++}
++
+ func (j *journal) refundChange(previous uint64) {
+ 	j.append(refundChange{prev: previous})
+ }
+@@ -289,6 +295,12 @@ type (
+ 		account       common.Address
+ 		key, prevalue common.Hash
+ 	}
++	// transientStorageClearChange records that the whole transient-storage map
++	// was swapped out. The previous map is kept so that a revert crossing the
++	// clear restores the exact pre-clear contents.
++	transientStorageClearChange struct {
++		prev transientStorage
++	}
+ )
+ 
+ func (ch createObjectChange) revert(s *StateDB) {
+@@ -429,6 +441,20 @@ func (ch transientStorageChange) copy() journalEntry {
+ 	}
+ }
+ 
++func (ch transientStorageClearChange) revert(s *StateDB) {
++	s.transientStorage = ch.prev
++}
++
++func (ch transientStorageClearChange) dirtied() *common.Address {
++	return nil
++}
++
++func (ch transientStorageClearChange) copy() journalEntry {
++	return transientStorageClearChange{
++		prev: ch.prev,
++	}
++}
++
+ func (ch refundChange) revert(s *StateDB) {
+ 	s.refund = ch.prev
+ }
+diff --git a/core/state/statedb.go b/core/state/statedb.go
+index 0ce1fab430..b8864fd4ef 100644
+--- a/core/state/statedb.go
++++ b/core/state/statedb.go
+@@ -648,6 +648,39 @@ func (s *StateDB) GetTransientState(addr common.Address, key common.Hash) common
+ 	return s.transientStorage.Get(addr, key)
+ }
+ 
++// ClearTransientStorage discards all transient storage (EIP-1153) while leaving
++// the access list untouched. It is used between EIP-8141 frames, where the
++// specification requires transient storage to be reset per frame but the
++// warm/cold access list to be shared across frames. The clear is journaled so
++// that reverting across it restores the previous transient contents.
++func (s *StateDB) ClearTransientStorage() {
++	s.journal.transientStorageClear(s.transientStorage)
++	s.transientStorage = newTransientStorage()
++}
++
++// LogCount returns the number of logs accumulated for the current transaction
++// in the state. It is used by the frame execution engine to scope logs to
++// individual frames.
++func (s *StateDB) LogCount() int {
++	return len(s.logs[s.thash])
++}
++
++// LogsSince returns a copy of the current transaction's logs accumulated at or
++// after the given index. The returned logs are not annotated with block
++// metadata; callers that need block info should use GetLogs.
++func (s *StateDB) LogsSince(index int) []*types.Log {
++	logs := s.logs[s.thash]
++	if index < 0 {
++		index = 0
++	}
++	if index >= len(logs) {
++		return nil
++	}
++	out := make([]*types.Log, len(logs)-index)
++	copy(out, logs[index:])
++	return out
++}
++
+ //
+ // Setting, updating & deleting state object methods.
+ //
+diff --git a/core/state/statedb_hooked.go b/core/state/statedb_hooked.go
+index 597834d792..8d0754e6d6 100644
+--- a/core/state/statedb_hooked.go
++++ b/core/state/statedb_hooked.go
+@@ -224,6 +224,18 @@ func (s *hookedStateDB) AddLog(log *types.Log) {
+ 	}
+ }
+ 
++func (s *hookedStateDB) ClearTransientStorage() {
++	s.inner.ClearTransientStorage()
++}
++
++func (s *hookedStateDB) LogCount() int {
++	return s.inner.LogCount()
++}
++
++func (s *hookedStateDB) LogsSince(index int) []*types.Log {
++	return s.inner.LogsSince(index)
++}
++
+ func (s *hookedStateDB) Finalise(deleteEmptyObjects bool) {
+ 	defer s.inner.Finalise(deleteEmptyObjects)
+ 	if s.hooks.OnBalanceChange == nil {
+diff --git a/core/state/statedb_test.go b/core/state/statedb_test.go
+index 5dffc679c7..f4dec79ac6 100644
+--- a/core/state/statedb_test.go
++++ b/core/state/statedb_test.go
+@@ -1011,6 +1011,54 @@ func TestStateDBTransientStorage(t *testing.T) {
+ 	}
+ }
+ 
++// TestStateDBClearTransientStorage tests that clearing the transient storage
++// discards all entries and that the clear is journaled so a revert restores the
++// pre-clear contents.
++func TestStateDBClearTransientStorage(t *testing.T) {
++	memDb := rawdb.NewMemoryDatabase()
++	db := NewDatabase(memDb)
++	state, _ := New(types.EmptyRootHash, db)
++
++	addr := common.Address{0xaa}
++	key := common.Hash{0x01}
++	value := common.Hash{0x02}
++	state.SetTransientState(addr, key, value)
++
++	snap := state.Snapshot()
++	state.ClearTransientStorage()
++	if got := state.GetTransientState(addr, key); got != (common.Hash{}) {
++		t.Fatalf("transient storage not cleared: have %x", got)
++	}
++	// Mutating after the clear must not resurrect the old contents when reverted.
++	state.SetTransientState(addr, key, common.Hash{0x03})
++	state.RevertToSnapshot(snap)
++	if got := state.GetTransientState(addr, key); got != value {
++		t.Fatalf("transient storage not restored: have %x, want %x", got, value)
++	}
++}
++
++// TestStateDBLogCount tests the log counter helpers used by the frame engine.
++func TestStateDBLogCount(t *testing.T) {
++	memDb := rawdb.NewMemoryDatabase()
++	db := NewDatabase(memDb)
++	state, _ := New(types.EmptyRootHash, db)
++	state.SetTxContext(common.Hash{0x01}, 1)
++
++	state.AddLog(&types.Log{Address: common.Address{0x01}})
++	state.AddLog(&types.Log{Address: common.Address{0x02}})
++
++	if got, want := state.LogCount(), 2; got != want {
++		t.Fatalf("LogCount mismatch: have %d, want %d", got, want)
++	}
++	logs := state.LogsSince(1)
++	if len(logs) != 1 || logs[0].Address != (common.Address{0x02}) {
++		t.Fatalf("LogsSince mismatch: %v", logs)
++	}
++	if logs := state.LogsSince(2); logs != nil {
++		t.Fatalf("LogsSince past end: have %v, want nil", logs)
++	}
++}
++
+ // TestDeleteCreateRevert tests a weird state transition corner case that we hit
+ // while changing the internals of StateDB. The workflow is that a contract is
+ // self-destructed, then in a follow-up transaction (but same block) it's created
+diff --git a/core/state_processor.go b/core/state_processor.go
+index 7f1c4ef6e0..6cc1c65010 100644
+--- a/core/state_processor.go
++++ b/core/state_processor.go
+@@ -283,6 +283,10 @@ func (p *StateProcessor) ProcessBlockNoValidator(cBlock *CalculatedBlock, stated
+ // and uses the input parameters for its environment similar to ApplyTransaction. However,
+ // this method takes an already created EVM instance as input.
+ func ApplyTransactionWithEVM(msg *Message, gp *GasPool, statedb *state.StateDB, blockNumber *big.Int, blockHash common.Hash, tx *types.Transaction, usedGas *uint64, evm *vm.EVM, balanceFee *big.Int) (receipt *types.Receipt, gasUsed uint64, tokenFeeUsed bool, err error) {
++	if tx.Type() == types.FrameTxType {
++		// D4: never route frame transactions through generic state transition.
++		return nil, 0, false, fmt.Errorf("%w: frame transaction requires EIP-8141 execution engine", ErrTxTypeNotSupported)
++	}
+ 	if hooks := evm.Config.Tracer; hooks != nil {
+ 		if hooks.OnTxStart != nil {
+ 			// OnTxStart runs before ApplyMessage, so the execution tx context must be visible
+diff --git a/core/state_transition.go b/core/state_transition.go
+index 6272295758..0dcea41d7a 100644
+--- a/core/state_transition.go
++++ b/core/state_transition.go
+@@ -159,6 +159,11 @@ type Message struct {
+ 
+ // TransactionToMessage converts a transaction into a Message.
+ func TransactionToMessage(tx *types.Transaction, s types.Signer, balanceFee, blockNumber, baseFee *big.Int, chainConfig *params.ChainConfig) (*Message, error) {
++	if tx.Type() == types.FrameTxType {
++		// D4: frame transactions require the EIP-8141 frame execution engine,
++		// which is not part of Phase 1. Never treat them as contract creation.
++		return nil, fmt.Errorf("%w: frame transaction requires EIP-8141 execution engine", ErrTxTypeNotSupported)
++	}
+ 	msg := &Message{
+ 		Nonce:                 tx.Nonce(),
+ 		GasLimit:              tx.Gas(),
+diff --git a/core/types/transaction.go b/core/types/transaction.go
+index 748acc993c..bc9679de7e 100644
+--- a/core/types/transaction.go
++++ b/core/types/transaction.go
+@@ -51,6 +51,7 @@ const (
+ 	AccessListTxType = 0x01
+ 	DynamicFeeTxType = 0x02
+ 	SetCodeTxType    = 0x04
++	FrameTxType      = 0x06 // EIP-8141 Frame Transaction
+ )
+ 
+ // Transaction is an Ethereum transaction.
+@@ -200,6 +201,8 @@ func (tx *Transaction) decodeTyped(b []byte) (TxData, error) {
+ 		inner = new(DynamicFeeTx)
+ 	case SetCodeTxType:
+ 		inner = new(SetCodeTx)
++	case FrameTxType:
++		inner = new(FrameTx)
+ 	default:
+ 		return nil, ErrTxTypeNotSupported
+ 	}
+@@ -319,6 +322,15 @@ func (tx *Transaction) From() *common.Address {
+ 
+ // Cost returns gas * gasPrice + value.
+ func (tx *Transaction) Cost() *big.Int {
++	if frame, ok := tx.inner.(*FrameTx); ok {
++		// EIP-8141 max_fee is an aggregate fee budget, not a per-gas fee cap.
++		// Use it directly instead of the display-only average budget.
++		total := new(big.Int)
++		if frame.Fees.MaxFee != nil {
++			total.Set(frame.Fees.MaxFee.ToBig())
++		}
++		return total.Add(total, tx.Value())
++	}
+ 	total := new(big.Int).Mul(tx.GasPrice(), new(big.Int).SetUint64(tx.Gas()))
+ 	total.Add(total, tx.Value())
+ 	return total
+diff --git a/core/types/transaction_marshalling.go b/core/types/transaction_marshalling.go
+index 888125174a..972e3e51b3 100644
+--- a/core/types/transaction_marshalling.go
++++ b/core/types/transaction_marshalling.go
+@@ -19,6 +19,7 @@ package types
+ import (
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"math/big"
+ 
+ 	"github.com/XinFinOrg/XDPoSChain/common"
+@@ -26,6 +27,48 @@ import (
+ 	"github.com/holiman/uint256"
+ )
+ 
++// frameJSON is the JSON representation of an EIP-8141 frame.
++type frameJSON struct {
++	Mode      hexutil.Uint64  `json:"mode"`
++	Flags     hexutil.Uint64  `json:"flags"`
++	Target    *common.Address `json:"target,omitempty"`
++	Execution hexutil.Uint64  `json:"executionLimit"`
++	State     hexutil.Uint64  `json:"stateLimit"`
++	Value     *hexutil.Big    `json:"value"`
++	Data      hexutil.Bytes   `json:"data"`
++}
++
++// frameSignatureJSON is the JSON representation of an EIP-8141 signature object.
++type frameSignatureJSON struct {
++	Scheme    hexutil.Uint64 `json:"scheme"`
++	Signer    hexutil.Bytes  `json:"signer"`
++	Msg       hexutil.Bytes  `json:"msg"`
++	Signature hexutil.Bytes  `json:"signature"`
++}
++
++// uint256ToHex converts an optional uint256 field to its JSON representation,
++// returning nil when the field is absent. Malformed frame transactions are
++// rejected by validation, but marshalling one must never panic.
++func uint256ToHex(v *uint256.Int) *hexutil.Big {
++	if v == nil {
++		return nil
++	}
++	return (*hexutil.Big)(v.ToBig())
++}
++
++// uint256FromJSON converts a decoded JSON integer to a uint256 and rejects
++// values that do not fit, so oversized input produces an error, never a panic.
++func uint256FromJSON(v *big.Int, field string) (*uint256.Int, error) {
++	if v == nil {
++		return nil, fmt.Errorf("missing required field '%s' in transaction", field)
++	}
++	out, overflow := uint256.FromBig(v)
++	if overflow {
++		return nil, fmt.Errorf("'%s' value overflows uint256", field)
++	}
++	return out, nil
++}
++
+ // txJSON is the JSON representation of transactions.
+ type txJSON struct {
+ 	Type hexutil.Uint64 `json:"type"`
+@@ -46,6 +89,13 @@ type txJSON struct {
+ 	S                    *hexutil.Big           `json:"s"`
+ 	YParity              *hexutil.Uint64        `json:"yParity,omitempty"`
+ 
++	// EIP-8141 frame transaction fields.
++	Sender              *common.Address      `json:"sender,omitempty"`
++	Frames              []frameJSON          `json:"frames,omitempty"`
++	Signatures          []frameSignatureJSON `json:"signatures,omitempty"`
++	MaxFee              *hexutil.Big         `json:"maxFee,omitempty"`
++	BlobVersionedHashes []common.Hash        `json:"blobVersionedHashes,omitempty"`
++
+ 	// Only used for encoding:
+ 	Hash common.Hash `json:"hash"`
+ }
+@@ -140,6 +190,40 @@ func (tx *Transaction) MarshalJSON() ([]byte, error) {
+ 		enc.S = (*hexutil.Big)(itx.S.ToBig())
+ 		yparity := itx.V.Uint64()
+ 		enc.YParity = (*hexutil.Uint64)(&yparity)
++
++	case *FrameTx:
++		enc.ChainID = uint256ToHex(itx.ChainID)
++		enc.Nonce = (*hexutil.Uint64)(&itx.Nonce)
++		sender := itx.Sender
++		enc.Sender = &sender
++		gas := itx.MaxGas()
++		enc.Gas = (*hexutil.Uint64)(&gas)
++		enc.MaxFee = uint256ToHex(itx.Fees.MaxFee)
++		enc.MaxPriorityFeePerGas = uint256ToHex(itx.Fees.MaxPriorityFeePerGas)
++		enc.Frames = make([]frameJSON, len(itx.Frames))
++		for i, f := range itx.Frames {
++			enc.Frames[i] = frameJSON{
++				Mode:      hexutil.Uint64(f.Mode),
++				Flags:     hexutil.Uint64(f.Flags),
++				Target:    f.Target,
++				Execution: hexutil.Uint64(f.Limits.Execution),
++				State:     hexutil.Uint64(f.Limits.State),
++				Value:     uint256ToHex(f.Value),
++				Data:      f.Data,
++			}
++		}
++		enc.Signatures = make([]frameSignatureJSON, len(itx.Signatures))
++		for i, s := range itx.Signatures {
++			enc.Signatures[i] = frameSignatureJSON{
++				Scheme:    hexutil.Uint64(s.Scheme),
++				Signer:    s.Signer,
++				Msg:       s.Msg,
++				Signature: s.Signature,
++			}
++		}
++		if len(itx.BlobVersionedHashes) > 0 {
++			enc.BlobVersionedHashes = itx.BlobVersionedHashes
++		}
+ 	}
+ 	return json.Marshal(&enc)
+ }
+@@ -395,6 +479,80 @@ func (tx *Transaction) UnmarshalJSON(input []byte) error {
+ 			}
+ 		}
+ 
++	case FrameTxType:
++		var itx FrameTx
++		inner = &itx
++		var err error
++		itx.ChainID, err = uint256FromJSON(dec.ChainID.ToInt(), "chainId")
++		if err != nil {
++			return err
++		}
++		var overflow bool
++		if dec.Nonce == nil {
++			return errors.New("missing required field 'nonce' in transaction")
++		}
++		itx.Nonce = uint64(*dec.Nonce)
++		if dec.Sender == nil {
++			return errors.New("missing required field 'sender' in transaction")
++		}
++		itx.Sender = *dec.Sender
++		if dec.Frames == nil {
++			return errors.New("missing required field 'frames' in transaction")
++		}
++		itx.Frames = make([]Frame, len(dec.Frames))
++		for i, f := range dec.Frames {
++			// Reject values outside the permitted enum ranges instead of
++			// silently truncating them to uint8.
++			if f.Mode > FrameModeSender {
++				return fmt.Errorf("%w: frame %d mode %d", ErrFrameTxInvalidMode, i, f.Mode)
++			}
++			if f.Flags >= 8 {
++				return fmt.Errorf("%w: frame %d flags %d", ErrFrameTxInvalidFlags, i, f.Flags)
++			}
++			itx.Frames[i].Mode = uint8(f.Mode)
++			itx.Frames[i].Flags = uint8(f.Flags)
++			if f.Target != nil {
++				t := *f.Target
++				itx.Frames[i].Target = &t
++			}
++			itx.Frames[i].Limits = FrameGasLimits{
++				Execution: uint64(f.Execution),
++				State:     uint64(f.State),
++			}
++			if f.Value == nil {
++				return fmt.Errorf("missing required field 'value' in frame %d", i)
++			}
++			itx.Frames[i].Value, overflow = uint256.FromBig(f.Value.ToInt())
++			if overflow {
++				return fmt.Errorf("'value' overflows uint256 in frame %d", i)
++			}
++			itx.Frames[i].Data = f.Data
++		}
++		if dec.Signatures != nil {
++			itx.Signatures = make([]FrameSignature, len(dec.Signatures))
++			for i, s := range dec.Signatures {
++				// Reserved schemes must be rejected, not truncated to uint8.
++				if s.Scheme > SigSchemeP256 {
++					return fmt.Errorf("%w: index %d scheme %d", ErrFrameTxInvalidSigScheme, i, s.Scheme)
++				}
++				itx.Signatures[i] = FrameSignature{
++					Scheme:    uint8(s.Scheme),
++					Signer:    s.Signer,
++					Msg:       s.Msg,
++					Signature: s.Signature,
++				}
++			}
++		}
++		itx.Fees.MaxFee, err = uint256FromJSON((*big.Int)(dec.MaxFee), "maxFee")
++		if err != nil {
++			return err
++		}
++		itx.Fees.MaxPriorityFeePerGas, err = uint256FromJSON((*big.Int)(dec.MaxPriorityFeePerGas), "maxPriorityFeePerGas")
++		if err != nil {
++			return err
++		}
++		itx.BlobVersionedHashes = dec.BlobVersionedHashes
++
+ 	default:
+ 		return ErrTxTypeNotSupported
+ 	}
+diff --git a/core/types/transaction_signing.go b/core/types/transaction_signing.go
+index 100964aac0..47356a4d3e 100644
+--- a/core/types/transaction_signing.go
++++ b/core/types/transaction_signing.go
+@@ -189,6 +189,14 @@ func NewPragueSigner(chainId *big.Int) Signer {
+ }
+ 
+ func (s pragueSigner) Sender(tx *Transaction) (common.Address, error) {
++	if tx.Type() == FrameTxType {
++		// EIP-8141: the sender is declared in the transaction and authenticated
++		// by the frame validation path, not by v/r/s recovery.
++		if tx.ChainId().Cmp(s.chainId) != 0 {
++			return common.Address{}, fmt.Errorf("%w: have %d want %d", ErrInvalidChainId, tx.ChainId(), s.chainId)
++		}
++		return tx.inner.(*FrameTx).Sender, nil
++	}
+ 	if tx.Type() != SetCodeTxType {
+ 		return s.londonSigner.Sender(tx)
+ 	}
+@@ -209,6 +217,9 @@ func (s pragueSigner) Equal(s2 Signer) bool {
+ }
+ 
+ func (s pragueSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *big.Int, err error) {
++	if tx.Type() == FrameTxType {
++		return nil, nil, nil, errors.New("frame transactions do not have v/r/s signature values")
++	}
+ 	txdata, ok := tx.inner.(*SetCodeTx)
+ 	if !ok {
+ 		return s.londonSigner.SignatureValues(tx, sig)
+@@ -229,6 +240,10 @@ func (s pragueSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *big
+ // Hash returns the hash to be signed by the sender.
+ // It does not uniquely identify the transaction.
+ func (s pragueSigner) Hash(tx *Transaction) common.Hash {
++	if tx.Type() == FrameTxType {
++		// EIP-8141 canonical signature hash with signature elision.
++		return tx.inner.(*FrameTx).SigHash()
++	}
+ 	if tx.Type() != SetCodeTxType {
+ 		return s.londonSigner.Hash(tx)
+ 	}
+diff --git a/core/vm/contracts.go b/core/vm/contracts.go
+index 3ca7e0d7ba..a9726915ce 100644
+--- a/core/vm/contracts.go
++++ b/core/vm/contracts.go
+@@ -133,7 +133,24 @@ var PrecompiledContractsOsaka = PrecompiledContracts{
+ 	common.BytesToAddress([]byte{9}): &blake2F{},
+ }
+ 
++// PrecompiledContractsEIP8141 contains the set of pre-compiled contracts used
++// after the EIP-8141 frame transactions fork: the Osaka set plus the
++// RIP-7212 P256VERIFY precompile at 0x100.
++var PrecompiledContractsEIP8141 = PrecompiledContracts{
++	common.BytesToAddress([]byte{1}): &ecrecover{},
++	common.BytesToAddress([]byte{2}): &sha256hash{},
++	common.BytesToAddress([]byte{3}): &ripemd160hash{},
++	common.BytesToAddress([]byte{4}): &dataCopy{},
++	common.BytesToAddress([]byte{5}): &bigModExp{eip2565: true, eip7823: true, eip7883: true},
++	common.BytesToAddress([]byte{6}): &bn256AddIstanbul{},
++	common.BytesToAddress([]byte{7}): &bn256ScalarMulIstanbul{},
++	common.BytesToAddress([]byte{8}): &bn256PairingIstanbul{},
++	common.BytesToAddress([]byte{9}): &blake2F{},
++	P256VerifyPrecompileAddress:      &p256Verify{},
++}
++
+ var (
++	PrecompiledAddressesEIP8141   []common.Address
+ 	PrecompiledAddressesOsaka     []common.Address
+ 	PrecompiledAddressesEIP1559   []common.Address
+ 	PrecompiledAddressesXDCv2     []common.Address
+@@ -161,10 +178,15 @@ func init() {
+ 	for k := range PrecompiledContractsOsaka {
+ 		PrecompiledAddressesOsaka = append(PrecompiledAddressesOsaka, k)
+ 	}
++	for k := range PrecompiledContractsEIP8141 {
++		PrecompiledAddressesEIP8141 = append(PrecompiledAddressesEIP8141, k)
++	}
+ }
+ 
+ func activePrecompiledContracts(rules params.Rules) PrecompiledContracts {
+ 	switch {
++	case rules.IsEIP8141:
++		return PrecompiledContractsEIP8141
+ 	case rules.IsOsaka:
+ 		return PrecompiledContractsOsaka
+ 	case rules.IsEIP1559:
+@@ -188,6 +210,8 @@ func ActivePrecompiledContracts(rules params.Rules) PrecompiledContracts {
+ // ActivePrecompiles returns the precompile addresses enabled with the current configuration.
+ func ActivePrecompiles(rules params.Rules) []common.Address {
+ 	switch {
++	case rules.IsEIP8141:
++		return PrecompiledAddressesEIP8141
+ 	case rules.IsOsaka:
+ 		return PrecompiledAddressesOsaka
+ 	case rules.IsEIP1559:
+diff --git a/core/vm/eips.go b/core/vm/eips.go
+index f5f96e32d9..7a18c8a609 100644
+--- a/core/vm/eips.go
++++ b/core/vm/eips.go
+@@ -358,3 +358,48 @@ func enable7702(jt *JumpTable) {
+ 	jt[STATICCALL].dynamicGas = gasStaticCallEIP7702
+ 	jt[DELEGATECALL].dynamicGas = gasDelegateCallEIP7702
+ }
++
++// enable8141 installs the EIP-8141 frame introspection opcodes. APPROVE is
++// deliberately absent: P2.2 does not implement approval semantics.
++func enable8141(jt *JumpTable) {
++	jt[TXPARAM] = &operation{
++		execute:     opTxParam,
++		constantGas: GasQuickStep,
++		minStack:    minStack(1, 1),
++		maxStack:    maxStack(1, 1),
++	}
++	jt[FRAMEDATALOAD] = &operation{
++		execute:     opFrameDataLoad,
++		constantGas: GasFastestStep,
++		minStack:    minStack(2, 1),
++		maxStack:    maxStack(2, 1),
++	}
++	jt[FRAMEDATACOPY] = &operation{
++		execute:     opFrameDataCopy,
++		constantGas: GasFastestStep,
++		dynamicGas:  gasCallDataCopy,
++		minStack:    minStack(4, 0),
++		maxStack:    maxStack(4, 0),
++		memorySize:  memoryCallDataCopy,
++	}
++	jt[FRAMEPARAM] = &operation{
++		execute:     opFrameParam,
++		constantGas: GasQuickStep,
++		minStack:    minStack(2, 1),
++		maxStack:    maxStack(2, 1),
++	}
++	jt[SIGPARAM] = &operation{
++		execute:     opSigParam,
++		constantGas: GasQuickStep,
++		minStack:    minStack(2, 1),
++		maxStack:    maxStack(2, 1),
++	}
++	jt[SIGDATACOPY] = &operation{
++		execute:     opSigDataCopy,
++		constantGas: GasFastestStep,
++		dynamicGas:  gasCallDataCopy,
++		minStack:    minStack(4, 0),
++		maxStack:    maxStack(4, 0),
++		memorySize:  memoryCallDataCopy,
++	}
++}
+diff --git a/core/vm/errors.go b/core/vm/errors.go
+index 357fa5cfd4..698d753004 100644
+--- a/core/vm/errors.go
++++ b/core/vm/errors.go
+@@ -39,6 +39,14 @@ var (
+ 	ErrNonceUintOverflow        = errors.New("nonce uint64 overflow")
+ 	ErrInvalidCode              = errors.New("invalid code: must not begin with 0xef")
+ 
++	// EIP-8141 frame introspection errors.
++	ErrFrameContextMissing       = errors.New("frame opcode outside frame transaction")
++	ErrFrameIndexOutOfBounds     = errors.New("frame index out of bounds")
++	ErrFrameParamUndefined       = errors.New("undefined frame parameter")
++	ErrFrameParamUnavailable     = errors.New("frame parameter unavailable")
++	ErrSignatureIndexOutOfBounds = errors.New("signature index out of bounds")
++	ErrSignatureParamUnavailable = errors.New("signature parameter unavailable")
++
+ 	// errStopToken is an internal token indicating interpreter loop termination,
+ 	// never returned to outside callers.
+ 	errStopToken = errors.New("stop token")
+diff --git a/core/vm/evm.go b/core/vm/evm.go
+index 548cf2d876..501e9df0a7 100644
+--- a/core/vm/evm.go
++++ b/core/vm/evm.go
+@@ -47,6 +47,13 @@ func (evm *EVM) precompile(addr common.Address) (PrecompiledContract, bool) {
+ 	return p, ok
+ }
+ 
++// IsPrecompile reports whether addr is an active precompiled contract at the
++// current fork.
++func (evm *EVM) IsPrecompile(addr common.Address) bool {
++	_, ok := evm.precompiles[addr]
++	return ok
++}
++
+ // BlockContext provides the EVM with auxiliary information. Once provided
+ // it shouldn't be modified.
+ type BlockContext struct {
+@@ -126,6 +133,11 @@ type EVM struct {
+ 
+ 	readOnly   bool   // Whether to throw on stateful modifications
+ 	returnData []byte // Last CALL's return data for subsequent reuse
++
++	// FrameCtx carries EIP-8141 frame execution state. It is non-nil only while
++	// a frame transaction is executing; the frame introspection opcodes halt
++	// exceptionally when it is nil.
++	FrameCtx *FrameContext
+ }
+ 
+ // NewEVM constructs an EVM instance with the supplied block context, state
+@@ -145,6 +157,8 @@ func NewEVM(blockCtx BlockContext, statedb StateDB, tradingStateDB *tradingstate
+ 	evm.precompiles = activePrecompiledContracts(evm.chainRules)
+ 
+ 	switch {
++	case evm.chainRules.IsEIP8141:
++		evm.table = &eip8141InstructionSet
+ 	case evm.chainRules.IsOsaka:
+ 		evm.table = &osakaInstructionSet
+ 	case evm.chainRules.IsPrague:
+@@ -212,6 +226,16 @@ func (evm *EVM) SetTxContext(txCtx TxContext) {
+ 	evm.TxContext = txCtx
+ }
+ 
++// SetFrameContext installs the EIP-8141 frame execution context.
++func (evm *EVM) SetFrameContext(ctx *FrameContext) {
++	evm.FrameCtx = ctx
++}
++
++// ClearFrameContext removes the EIP-8141 frame execution context.
++func (evm *EVM) ClearFrameContext() {
++	evm.FrameCtx = nil
++}
++
+ // Cancel cancels any running EVM operation. This may be called concurrently and
+ // it's safe to be called multiple times.
+ func (evm *EVM) Cancel() {
+@@ -390,6 +414,17 @@ func (evm *EVM) DelegateCall(originCaller common.Address, caller common.Address,
+ // Opcodes that attempt to perform such modifications will result in exceptions
+ // instead of performing the modifications.
+ func (evm *EVM) StaticCall(caller common.Address, addr common.Address, input []byte, gas uint64) (ret []byte, leftOverGas uint64, err error) {
++	return evm.staticCall(caller, addr, input, gas, false)
++}
++
++// FrameStaticCall executes an EIP-8141 VERIFY frame as a static call. Unlike
++// StaticCall it always enforces read-only execution, independently of the
++// XDC-specific fork gate applied to ordinary static calls.
++func (evm *EVM) FrameStaticCall(caller common.Address, addr common.Address, input []byte, gas uint64) (ret []byte, leftOverGas uint64, err error) {
++	return evm.staticCall(caller, addr, input, gas, true)
++}
++
++func (evm *EVM) staticCall(caller common.Address, addr common.Address, input []byte, gas uint64, forceReadOnly bool) (ret []byte, leftOverGas uint64, err error) {
+ 	// Invoke tracer hooks that signal entering/exiting a call frame
+ 	if evm.Config.Tracer != nil {
+ 		evm.captureBegin(evm.depth, STATICCALL, caller, addr, input, gas, nil)
+@@ -411,8 +446,12 @@ func (evm *EVM) StaticCall(caller common.Address, addr common.Address, input []b
+ 	// We do an AddBalance of zero here, just in order to trigger a touch.
+ 	// This doesn't matter on Mainnet, where all empties are gone at the time of Byzantium,
+ 	// but is the correct thing to do and matters on other networks, in tests, and potential
+-	// future scenarios
+-	if evm.ChainConfig().IsTIPXDCXCancellationFee(evm.Context.BlockNumber) {
++	// future scenarios.
++	//
++	// FrameStaticCall (forceReadOnly) is a strictly read-only EIP-8141 VERIFY
++	// path and must not touch accounts, independently of the XDC
++	// IsTIPXDCXCancellationFee gate used for ordinary static calls.
++	if !forceReadOnly && evm.ChainConfig().IsTIPXDCXCancellationFee(evm.Context.BlockNumber) {
+ 		evm.StateDB.AddBalance(addr, big0, tracing.BalanceChangeTouchAccount)
+ 	}
+ 
+@@ -426,7 +465,7 @@ func (evm *EVM) StaticCall(caller common.Address, addr common.Address, input []b
+ 		// When an error was returned by the EVM or when setting the creation code
+ 		// above we revert to the snapshot and consume any gas remaining. Additionally
+ 		// when we're in Homestead this also counts for code storage gas errors.
+-		readOnly := evm.ChainConfig().IsTIPXDCXCancellationFee(evm.Context.BlockNumber)
++		readOnly := forceReadOnly || evm.ChainConfig().IsTIPXDCXCancellationFee(evm.Context.BlockNumber)
+ 		ret, err = evm.Run(contract, input, readOnly)
+ 		gas = contract.Gas
+ 	}
+@@ -443,6 +482,39 @@ func (evm *EVM) StaticCall(caller common.Address, addr common.Address, input []b
+ 	return ret, gas, err
+ }
+ 
++// StaticCallCode executes the supplied code in a read-only context as if it were
++// deployed at addr. It is used by EIP-8141 to run the canonical expiry verifier
++// even when no contract is deployed on-chain, so that an absent contract cannot
++// make expiry checks succeed vacuously.
++func (evm *EVM) StaticCallCode(caller common.Address, addr common.Address, code []byte, input []byte, gas uint64) (ret []byte, leftOverGas uint64, err error) {
++	if evm.Config.Tracer != nil {
++		evm.captureBegin(evm.depth, STATICCALL, caller, addr, input, gas, nil)
++		defer func(startGas uint64) {
++			evm.captureEnd(evm.depth, startGas, leftOverGas, ret, err)
++		}(gas)
++	}
++	if evm.depth > int(params.CallCreateDepth) {
++		return nil, gas, ErrDepth
++	}
++	snapshot := evm.StateDB.Snapshot()
++
++	contract := NewContract(caller, addr, new(uint256.Int), gas, evm.jumpDests)
++	contract.SetCallCode(crypto.Keccak256Hash(code), code)
++	ret, err = evm.Run(contract, input, true)
++	gas = contract.Gas
++
++	if err != nil {
++		evm.StateDB.RevertToSnapshot(snapshot)
++		if err != ErrExecutionReverted {
++			if evm.Config.Tracer != nil && evm.Config.Tracer.OnGasChange != nil {
++				evm.Config.Tracer.OnGasChange(gas, 0, tracing.GasChangeCallFailedExecution)
++			}
++			gas = 0
++		}
++	}
++	return ret, gas, err
++}
++
+ // create creates a new contract using code as deployment code.
+ func (evm *EVM) create(caller common.Address, code []byte, gas uint64, value *uint256.Int, address common.Address, typ OpCode) (ret []byte, createAddress common.Address, leftOverGas uint64, err error) {
+ 	if evm.Config.Tracer != nil {
+diff --git a/core/vm/interface.go b/core/vm/interface.go
+index 7bfabef353..18756ad7f7 100644
+--- a/core/vm/interface.go
++++ b/core/vm/interface.go
+@@ -93,6 +93,11 @@ type StateDB interface {
+ 	AddLog(*types.Log)
+ 	AddPreimage(common.Hash, []byte)
+ 
++	// EIP-8141 frame support.
++	ClearTransientStorage()
++	LogCount() int
++	LogsSince(index int) []*types.Log
++
+ 	// Finalise must be invoked at the end of a transaction
+ 	Finalise(bool)
+ 
+diff --git a/core/vm/jump_table.go b/core/vm/jump_table.go
+index 259602a24c..af62ca4ecd 100644
+--- a/core/vm/jump_table.go
++++ b/core/vm/jump_table.go
+@@ -61,6 +61,7 @@ var (
+ 	pragueInstructionSet           = newPragueInstructionSet()
+ 	osakaInstructionSet            = newOsakaInstructionSet()
+ 	amsterdamInstructionSet        = newAmsterdamInstructionSet()
++	eip8141InstructionSet          = newEIP8141InstructionSet()
+ )
+ 
+ // JumpTable contains the EVM opcodes supported at a given fork.
+@@ -90,6 +91,14 @@ func newAmsterdamInstructionSet() JumpTable {
+ 	return validate(instructionSet)
+ }
+ 
++// newEIP8141InstructionSet extends the latest Osaka set with the EIP-8141 frame
++// introspection opcodes. It does not register APPROVE.
++func newEIP8141InstructionSet() JumpTable {
++	instructionSet := newOsakaInstructionSet()
++	enable8141(&instructionSet) // EIP-8141 frame transaction introspection
++	return validate(instructionSet)
++}
++
+ func newOsakaInstructionSet() JumpTable {
+ 	instructionSet := newPragueInstructionSet()
+ 	enable7939(&instructionSet) // EIP-7939 (CLZ opcode)
+diff --git a/core/vm/opcodes.go b/core/vm/opcodes.go
+index 120d3d8f13..2890fd6618 100644
+--- a/core/vm/opcodes.go
++++ b/core/vm/opcodes.go
+@@ -210,6 +210,18 @@ const (
+ 	LOG4
+ )
+ 
++// EIP-8141 frame transaction opcodes. APPROVE is reserved but deliberately not
++// registered in P2.2; it lands with real approval semantics in P2.3.
++const (
++	APPROVE       OpCode = 0xaa
++	TXPARAM       OpCode = 0xb0
++	FRAMEDATALOAD OpCode = 0xb1
++	FRAMEDATACOPY OpCode = 0xb2
++	FRAMEPARAM    OpCode = 0xb3
++	SIGPARAM      OpCode = 0xb4
++	SIGDATACOPY   OpCode = 0xb5
++)
++
+ // 0xe0 range - eof operations.
+ const (
+ 	DUPN     OpCode = 0xe6
+@@ -393,6 +405,15 @@ var opCodeToString = [256]string{
+ 	LOG3: "LOG3",
+ 	LOG4: "LOG4",
+ 
++	// EIP-8141 frame transaction opcodes.
++	APPROVE:       "APPROVE",
++	TXPARAM:       "TXPARAM",
++	FRAMEDATALOAD: "FRAMEDATALOAD",
++	FRAMEDATACOPY: "FRAMEDATACOPY",
++	FRAMEPARAM:    "FRAMEPARAM",
++	SIGPARAM:      "SIGPARAM",
++	SIGDATACOPY:   "SIGDATACOPY",
++
+ 	// 0xe0 range.
+ 	DUPN:     "DUPN",
+ 	SWAPN:    "SWAPN",
+@@ -564,6 +585,13 @@ var stringToOp = map[string]OpCode{
+ 	"LOG2":           LOG2,
+ 	"LOG3":           LOG3,
+ 	"LOG4":           LOG4,
++	"APPROVE":        APPROVE,
++	"TXPARAM":        TXPARAM,
++	"FRAMEDATALOAD":  FRAMEDATALOAD,
++	"FRAMEDATACOPY":  FRAMEDATACOPY,
++	"FRAMEPARAM":     FRAMEPARAM,
++	"SIGPARAM":       SIGPARAM,
++	"SIGDATACOPY":    SIGDATACOPY,
+ 	"DUPN":           DUPN,
+ 	"SWAPN":          SWAPN,
+ 	"EXCHANGE":       EXCHANGE,
+diff --git a/params/config.go b/params/config.go
+index 65598e3789..7d32f5257e 100644
+--- a/params/config.go
++++ b/params/config.go
+@@ -82,6 +82,7 @@ type ChainConfig struct {
+ 	CancunBlock     *big.Int `json:"cancunBlock,omitempty"`
+ 	PragueBlock     *big.Int `json:"pragueBlock,omitempty"`
+ 	OsakaBlock      *big.Int `json:"osakaBlock,omitempty"`
++	EIP8141Block    *big.Int `json:"eip8141Block,omitempty"` // EIP-8141 Frame Transactions fork block (nil = not active)
+ 
+ 	TIP2019Block                *big.Int `json:"tip2019Block,omitempty"`
+ 	TIPSigningBlock             *big.Int `json:"tipSigningBlock,omitempty"`
+@@ -716,6 +717,9 @@ func (c *ChainConfig) String() string {
+ 	if c.OsakaBlock != nil {
+ 		result += fmt.Sprintf(", Osaka: %v", c.OsakaBlock)
+ 	}
++	if c.EIP8141Block != nil {
++		result += fmt.Sprintf(", EIP8141: %v", c.EIP8141Block)
++	}
+ 	if c.DynamicGasLimitBlock != nil {
+ 		result += fmt.Sprintf(", DynamicGasLimit: %v", c.DynamicGasLimitBlock)
+ 	}
+@@ -801,6 +805,7 @@ func (c *ChainConfig) Description() string {
+ 	banner += fmt.Sprintf("  - Cancun:                      %-8v\n", c.CancunBlock)
+ 	banner += fmt.Sprintf("  - Prague:                      %-8v\n", c.PragueBlock)
+ 	banner += fmt.Sprintf("  - Osaka:                       %-8v\n", c.OsakaBlock)
++	banner += fmt.Sprintf("  - EIP8141:                     %-8v\n", c.EIP8141Block)
+ 	banner += fmt.Sprintf("  - DynamicGasLimit:             %-8v\n", c.DynamicGasLimitBlock)
+ 	banner += fmt.Sprintf("  - TIPUpgradeReward:            %-8v\n", c.TIPUpgradeRewardBlock)
+ 	banner += fmt.Sprintf("  - TIPUpgradePenalty:           %-8v\n", c.TIPUpgradePenaltyBlock)
+diff --git a/params/config_backfill_fields.json b/params/config_backfill_fields.json
+index de220d200c..ef133463b0 100644
+--- a/params/config_backfill_fields.json
++++ b/params/config_backfill_fields.json
+@@ -291,5 +291,13 @@
+     "name": "LendingRegistrationSMC",
+     "jsonKey": "lendingRegistrationSMC",
+     "compatField": "TIPXDCXLendingBlock"
++  },
++  {
++    "name": "EIP8141Block",
++    "jsonKey": "eip8141Block",
++    "backfillSet": "builtin",
++    "xdcSpecific": true,
++    "forkOrder": 34,
++    "forkOrderOptional": true
+   }
+ ]
+diff --git a/params/config_backfill_generated.go b/params/config_backfill_generated.go
+index 4f64d44f58..6d9fd17869 100644
+--- a/params/config_backfill_generated.go
++++ b/params/config_backfill_generated.go
+@@ -250,6 +250,13 @@ var generatedChainConfigBuiltInBackfillForkBlockFields = []chainConfigBigIntFiel
+ 		get:         func(c *ChainConfig) *big.Int { return c.TIPEpochHalvingBlock },
+ 		bind:        func(c *ChainConfig) **big.Int { return &c.TIPEpochHalvingBlock },
+ 	},
++	{
++		name:        "EIP8141Block",
++		jsonKey:     "eip8141Block",
++		xdcSpecific: true,
++		get:         func(c *ChainConfig) *big.Int { return c.EIP8141Block },
++		bind:        func(c *ChainConfig) **big.Int { return &c.EIP8141Block },
++	},
+ }
+ 
+ var generatedChainConfigForkOrderFieldDefs = []struct {
+@@ -388,6 +395,10 @@ var generatedChainConfigForkOrderFieldDefs = []struct {
+ 		name:     "TIPEpochHalvingBlock",
+ 		optional: alwaysOptionalChainConfigForkOrderField,
+ 	},
++	{
++		name:     "EIP8141Block",
++		optional: alwaysOptionalChainConfigForkOrderField,
++	},
+ }
+ 
+ var generatedChainConfigXDCSystemContractFields = []chainConfigAddressField{
+diff --git a/params/config_backfill_test.go b/params/config_backfill_test.go
+index 9125a6ef95..e68f1b2de3 100644
+--- a/params/config_backfill_test.go
++++ b/params/config_backfill_test.go
+@@ -143,6 +143,7 @@ func TestForEachChainConfigForkBlockCoversStandardAndXDCForks(t *testing.T) {
+ 		"TIPUpgradeRewardBlock",
+ 		"TIPUpgradePenaltyBlock",
+ 		"TIPEpochHalvingBlock",
++		"EIP8141Block",
+ 	}
+ 
+ 	if !reflect.DeepEqual(got, want) {
+@@ -190,6 +191,7 @@ func TestForEachChainConfigForkOrderBlockCoversValidationOrder(t *testing.T) {
+ 		"TIPUpgradeRewardBlock",
+ 		"TIPUpgradePenaltyBlock",
+ 		"TIPEpochHalvingBlock",
++		"EIP8141Block",
+ 	}
+ 
+ 	if !reflect.DeepEqual(got, want) {
+diff --git a/params/config_forks.go b/params/config_forks.go
+index 5f596131cb..a6e6f01c15 100644
+--- a/params/config_forks.go
++++ b/params/config_forks.go
+@@ -203,6 +203,11 @@ func (c *ChainConfig) IsOsaka(num *big.Int) bool {
+ 	return isForked(c.OsakaBlock, num)
+ }
+ 
++// IsEIP8141 returns whether num is either equal to the EIP-8141 frame transactions fork block or greater.
++func (c *ChainConfig) IsEIP8141(num *big.Int) bool {
++	return isForked(c.EIP8141Block, num)
++}
++
+ // GasTable returns the gas table corresponding to the current phase (homestead or homestead reprice).
+ //
+ // The returned GasTable's fields shouldn't, under any circumstances, be changed.
+@@ -246,6 +251,7 @@ type Rules struct {
+ 	IsCancun         bool
+ 	IsPrague         bool
+ 	IsOsaka          bool
++	IsEIP8141        bool
+ }
+ 
+ func (c *ChainConfig) Rules(num *big.Int) Rules {
+@@ -272,5 +278,6 @@ func (c *ChainConfig) Rules(num *big.Int) Rules {
+ 		IsCancun:         c.IsCancun(num),
+ 		IsPrague:         c.IsPrague(num),
+ 		IsOsaka:          c.IsOsaka(num),
++		IsEIP8141:        c.IsEIP8141(num),
+ 	}
+ }
+diff --git a/params/protocol_params.go b/params/protocol_params.go
+index 7e72ae8c47..93c61b3c18 100644
+--- a/params/protocol_params.go
++++ b/params/protocol_params.go
+@@ -31,6 +31,24 @@ const (
+ 
+ 	MaxTxGas uint64 = 1 << 24 // Maximum transaction gas limit after EIP-7825 (16,777,216).
+ 
++	// EIP-8141 Frame Transaction constants.
++	FrameTxIntrinsicCost     uint64 = 12000 // Base intrinsic cost of a frame transaction (EIP-8141, mirrors EIP-2780 TX_BASE_COST).
++	FrameTxPerFrameCost      uint64 = 475   // Intrinsic cost per frame (EIP-8141).
++	FrameTxValueCost         uint64 = 6000  // Cost per value-bearing frame (EIP-8141, mirrors EIP-2780 TX_VALUE_COST).
++	FrameTxStandardTokenCost uint64 = 4     // EIP-7976 STANDARD_TOKEN_COST for frame tx intrinsic data pricing.
++	FrameTxFloorTokenCost    uint64 = 16    // EIP-7976 TOTAL_COST_FLOOR_PER_TOKEN for frame tx calldata floor.
++	MaxFramesCount           uint64 = 64    // MAX_FRAMES: maximum frames per frame transaction.
++	FrameTxSecp256k1SigGas   uint64 = 2800  // Signature validation gas for SECP256K1 scheme (EIP-8141).
++	FrameTxP256SigGas        uint64 = 6700  // Signature validation gas for P256 scheme (EIP-8141).
++	FrameTxArbitrarySigGas   uint64 = 100   // Signature validation gas for ARBITRARY scheme (EIP-8141).
++
++	// EIP-8141 public mempool constants.
++	MaxVerifyGas      uint64 = 100_000 // MAX_VERIFY_GAS: max validation-prefix simulation work.
++	MaxVerifyStateGas uint64 = 500_000 // MAX_VERIFY_STATE_GAS: max validation-prefix state gas budget (vacuous until EIP-8037).
++
++	// RIP-7212 P256VERIFY precompile.
++	P256VerifyGas uint64 = 3450 // Gas cost of the P256VERIFY precompile (RIP-7212).
++
+ 	MaximumExtraDataSize  uint64 = 32    // Maximum size extra data may be after Genesis.
+ 	ExpByteGas            uint64 = 10    // Times ceil(log256(exponent)) for the EXP instruction.
+ 	SloadGas              uint64 = 50    //

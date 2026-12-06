@@ -1,0 +1,2 @@
+# Multi-client reference (pending)
+Reth `XDCIndia/reth`/`reth-hegota-study`,`reth-xdc-bootnode-injection-bug`,`eip1559-from-genesis`; Nethermind `nm-chainspec`,`mint-r2`,`publish-nethermind`,V1→V2; Besu `start-besu`,`besu-*`; XDCIndia Geth `XDCIndia/go-ethereum`,`xdc-geth-exact`,`geth1175`,`oldxdc`; XDPoSChain. mixed-client; BlockSigner; XDPoS V1/V2 + V1→V2; Apothem/bootnode; genesis/network; `Uma-Boyan-Client-Comparison-Report`,`xdc-client-comparison`. Full snapshots pending. No invented results.

@@ -1,0 +1,2 @@
+# Erigon reference (no invented numbers)
+`XDCIndia/erigon-xdc` `main` `~/projects/erigon-xdc`; `experiment/xdpos3-101` `~/projects/erigon-xdc-xdpos3` same base. XDC; genesis baseFee `IsEIP1559`; XDPoS; `origin/feat/erigon-snapshot-bootstrap`,`sync-measure-xdc20`,`erigon-mdbx-compact`,`optimizing-storage`,`disk-sizes`,`bins`. Storage-efficiency vs Geth Snap Sync: **user-asserted; NO validated numeric measurements found; not invented.** `sync-measure.sh` exists; not run. Pending safe evidence.
